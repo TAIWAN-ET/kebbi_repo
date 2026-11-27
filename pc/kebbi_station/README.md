@@ -23,7 +23,7 @@ python3 station.py stop                          # 停止 App
 
 1. `cache`：之前抓過同一個 commit 就直接用。
 2. `release`：GitHub Actions 最後一次成功的編譯剛好是這個分支的最新 commit → 下載 `kebbi-latest` release（不需要登入）。
-3. `artifact`：這個 commit 有成功的 CI，但不是最後一次 → 下載 CI artifact。**GitHub 規定要 token**：把一個只有 `Actions: read` 權限的 fine-grained token 存到 `~/.kebbi_station/github_token`。
+3. `artifact`：這個 commit 有成功的 CI，但不是最後一次 → 下載 CI artifact。**GitHub 規定要登入**：這台電腦跑過 `gh auth login` 就會自動借用；或把 token 存到 `~/.kebbi_station/github_token`。
 4. `local`：在這台電腦用 gradlew 編譯（下載原始碼 zip，不需要 git）。第一次會下載 Gradle、Android SDK 36、相依套件（約 1–2 GB，十幾分鐘），SDK 裝在 `~/.kebbi_station/android-sdk`。
 
 只有分支名稱符合 `claude/build-apk-*` 或 `claude/project-thread-*` 才會觸發 CI；其他分支（例如 master）要走本機編譯。

@@ -67,6 +67,10 @@ def token() -> str | None:
         return t.strip()
     if TOKEN_FILE.exists():
         return TOKEN_FILE.read_text().strip() or None
+    if shutil.which("gh"):   # 已經 gh auth login 的話直接借用登入
+        p = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+        if p.returncode == 0 and p.stdout.strip():
+            return p.stdout.strip()
     return None
 
 
