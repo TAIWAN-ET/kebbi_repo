@@ -92,9 +92,19 @@ def download(url: str, dest: Path, auth: bool = False) -> Path:
         if not t:
             raise RuntimeError("需要 GitHub token")
         req.add_header("Authorization", f"Bearer {t}")
+        # artifact 會轉址到 Azure 儲存空間；帶著 GitHub token 過去會被回 401，所以轉址後不帶 token
+        class NoAuthRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                new = super().redirect_request(req, fp, code, msg, headers, newurl)
+                if new is not None:
+                    new.remove_header("Authorization")
+                return new
+        opener = urllib.request.build_opener(NoAuthRedirect)
+    else:
+        opener = urllib.request.build_opener()
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
+    with opener.open(req, timeout=120) as r, open(tmp, "wb") as f:
         shutil.copyfileobj(r, f)
     tmp.replace(dest)
     return dest
