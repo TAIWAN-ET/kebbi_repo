@@ -42,6 +42,13 @@
         <activity
             android:name=".camera.CameraTestActivity"
             android:exported="false" />
+        <!-- 單機模式（不需電腦）。不加 LAUNCHER：測試站用 monkey 啟動，兩個入口會隨機挑一個。
+             exported 讓測試站可以直接 adb shell am start -n 套件/com.example.myapplication.ondevice.android.OnDeviceActivity -->
+        <activity
+            android:name=".ondevice.android.OnDeviceActivity"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
     </application>
 
 </manifest>

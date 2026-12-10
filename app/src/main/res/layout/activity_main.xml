@@ -45,6 +45,16 @@
             android:textSize="24sp"
             android:textStyle="bold" />
 
+        <!-- 單機模式：Kebbi 自己跑姿態模型＋動作庫配對（不需要電腦） -->
+        <Button
+            android:id="@+id/onDeviceButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:backgroundTint="#2E7D32"
+            android:text="單機模式（不需電腦）"
+            android:textColor="#FFFFFF" />
+
         <Button
             android:id="@+id/pickVideoButton"
             android:layout_width="match_parent"
