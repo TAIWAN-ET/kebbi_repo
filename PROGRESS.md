@@ -3,6 +3,12 @@
 > 分支：`pc-offload`。細節與數據見 [`pc/report/CHANGES.md`](pc/report/CHANGES.md)（依時間順序的修改紀錄）、
 > [`DEVELOPMENT_LOG.md`](DEVELOPMENT_LOG.md)（開發日誌）、[`pc/README.md`](pc/README.md)（PC 端用法）。
 
+## 2026-12-10 更新：單機模式（不需電腦）
+
+- App 首頁新增「單機模式」：在 Kebbi 上跑 MediaPipe Pose Lite + 動作庫配對（規格 v0.6/v0.7 的目標流程），舞蹈與互動兩種模式、機上效能量測。
+- 設計、用到的實測數字、以及**哪些 CPU 可行性還要實機量**：[`docs/ondevice/ON_DEVICE_DESIGN.md`](docs/ondevice/ON_DEVICE_DESIGN.md)。
+- 這個方向和規格的 NFR-9（v0.7）／NFR-7（v0.6）「Kebbi 端不執行姿態模型」衝突，要改規格。
+
 ## 2026-11-14 更新：依實機馬達重排時間
 
 - `pc/retime.py`（`make_dance.py` 自動執行）：用 `pc/sim/motor_response.json` 的實測起動延遲與轉速，逐顆馬達重算送出時間與指令速度。

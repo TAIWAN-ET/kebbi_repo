@@ -121,6 +121,34 @@ public class RobotController {
         executorService = Executors.newSingleThreadExecutor();
     }
 
+    private static RobotController shared;
+    private static int sharedRefs;
+
+    /**
+     * 取得 App 內共用的 RobotController（參考計數）。
+     *
+     * <p>MainActivity 與單機模式（OnDeviceActivity）可能同時存在；Nuwa SDK 的 ApiManager 是單例，
+     * 各自 new 一個再各自 release 會把對方的連線也關掉。第一個呼叫者的 context 用來初始化 SDK（和以前一樣）。
+     */
+    public static synchronized RobotController acquireShared(Context context) {
+        if (shared == null) {
+            shared = new RobotController(context);
+            sharedRefs = 0;
+        }
+        sharedRefs++;
+        return shared;
+    }
+
+    /** 對應 {@link #acquireShared}；最後一個使用者離開時才真的 release SDK。 */
+    public static synchronized void releaseShared() {
+        sharedRefs--;
+        if (sharedRefs <= 0 && shared != null) {
+            shared.release();
+            shared = null;
+            sharedRefs = 0;
+        }
+    }
+
     /**
      * 檢查 Nuwa 機器人 SDK 是否已初始化完成。
      *

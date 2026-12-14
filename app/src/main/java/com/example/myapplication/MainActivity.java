@@ -152,7 +152,8 @@ public class MainActivity extends AppCompatActivity {
         });
 
         // Step1：初始化 RobotController（內部完成 Nuwa SDK 初始化）
-        robotController = new RobotController(this);
+        // 和單機模式（OnDeviceActivity）共用同一個，避免兩邊各自 release 掉 SDK 連線
+        robotController = RobotController.acquireShared(this);
 
         // Step2：建立單執行緒後端用於非同步分析
         executorService = Executors.newSingleThreadExecutor();
@@ -186,6 +187,9 @@ public class MainActivity extends AppCompatActivity {
 
         // Step7：綁定 UI 按鈕並註冊點擊事件
         Button pickVideoButton = findViewById(R.id.pickVideoButton);
+        // 單機模式：在 Kebbi 上自己跑姿態模型與動作庫配對，不需要電腦
+        findViewById(R.id.onDeviceButton).setOnClickListener(v -> startActivity(
+                new Intent(this, com.example.myapplication.ondevice.android.OnDeviceActivity.class)));
         Button playDanceButton = findViewById(R.id.playDanceButton);
         Button playScriptButton = findViewById(R.id.playScriptButton);
         remoteButton = findViewById(R.id.remoteButton);
@@ -936,7 +940,8 @@ public class MainActivity extends AppCompatActivity {
 
         // Step4：釋放 Nuwa SDK 資源
         if (robotController != null) {
-            robotController.release();
+            RobotController.releaseShared();
+            robotController = null;
         }
     }
 

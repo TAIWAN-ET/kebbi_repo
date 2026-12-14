@@ -67,6 +67,28 @@ python -m pytest tests            # 或 python tests/test_retime.py
 
 另外，離線分析的平滑改成往前、往後各濾一次（零相位）。原本只往前濾一次，動作會比影片晚大約一個取樣間隔。
 
+## 物理模擬（MuJoCo）
+
+`sim/mujoco_sim.py` 是 `sim/pybullet_sim.py` 的 MuJoCo 版，輸出同樣格式的 `sim_result.json`（`camera_check.py`、`report/build_report.py` 可直接用）。
+差別：模型直接從 repo 裡的官方 3D 模型 `report/kebbi.glb` 產生（`sim/build_mjcf.py`），不需要 repo 外的 `kebbi_3d_model/`；
+`pip install mujoco` 在 Windows / Python 3.13 有現成 wheel，不用像 PyBullet 從原始碼編譯。
+
+```bash
+pip install mujoco "imageio[ffmpeg]"           # imageio 只有 --video 需要
+python sim/build_mjcf.py                        # 只產生模型：sim/build/mjcf/kebbi.xml（可用 python -m mujoco.viewer 開來看）
+python sim/mujoco_sim.py out/<影片檔名>/dance_script.json             # 無視窗，輸出 sim/sim_result.json
+python sim/mujoco_sim.py out/<影片檔名>/dance_script.json --gui       # MuJoCo 視窗即時播放（macOS 要用 mjpython）
+python sim/mujoco_sim.py out/<影片檔名>/dance_script.json --video out/<影片檔名>/sim.mp4
+python sim/mujoco_sim.py ... --ideal            # 不套實機馬達模型（指令即時生效、照指令速度）
+```
+
+- 關節：10 顆馬達做成 hinge，限位用實機到得了的範圍（`build_urdf.py` 的 `REAL_LIMITS`），右臂 shoulder_x / shoulder_z 方向翻轉同 URDF
+- 馬達：position 致動器（力矩上限 5 N·m，估計值）追一個設定點；設定點照 `sim/motor_response.json` 延遲 `delayMs`（連續指令 35 ms）
+  後才開始動，並以實測的「指令 → 實際」轉速移向目標，和 PyBullet 版、`retime.py` 用同一份實測數字
+- 自碰撞：零件間不產生接觸力，另用 `mj_geomDistance`（凸包）偵測身體 / 頭 / 左臂 / 右臂之間新出現、穿透超過 3 mm 的配對
+- 質量、慣量、力矩上限官方沒公開，是估計值；Kebbi 不用平衡，影響的主要是馬達追設定點的那一點落後
+- 測試：`python -m pytest tests/test_mujoco_sim.py`（沒裝 mujoco 會略過）
+
 ## 動作庫腳本（motion_script.json）
 
 `make_dance.py` 產生 `dance_script.json` 的同時，會用動作庫（`app/.../motion/`，從 C:\kebbi 版移植）把同一份姿態
