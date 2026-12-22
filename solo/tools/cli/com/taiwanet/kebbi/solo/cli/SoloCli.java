@@ -1,0 +1,192 @@
+package com.taiwanet.kebbi.solo.cli;
+
+import com.taiwanet.kebbi.solo.BeatTracker;
+import com.taiwanet.kebbi.solo.Choreographer;
+import com.taiwanet.kebbi.solo.DancePlanner;
+import com.taiwanet.kebbi.solo.FaceTrack;
+import com.taiwanet.kebbi.solo.JointTrack;
+import com.taiwanet.kebbi.solo.Library;
+import com.taiwanet.kebbi.solo.LivePlanner;
+import com.taiwanet.kebbi.solo.Motors;
+import com.taiwanet.kebbi.solo.PoseFile;
+import com.taiwanet.kebbi.solo.PoseFrame;
+import com.taiwanet.kebbi.solo.Timeline;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.DataInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * 在電腦上跑「和 APK 完全相同的核心」，輸出給 MuJoCo 模擬用的 JSON。
+ *
+ * <pre>
+ *   plan      library.json poses.json out.json [rate] [--no-moves]
+ *   live      library.json poses.json out.json [延遲ms]
+ *   music     library.json audio.wav  out.json [seed]
+ *   showcase  library.json out.json [bpm]
+ *   fk        library.json q.json out.json      （對照 MuJoCo 用）
+ * </pre>
+ */
+public final class SoloCli {
+
+    public static void main(String[] a) throws Exception {
+        Library lib = Library.parse(read(a[1]));
+        switch (a[0]) {
+            case "plan": {
+                DancePlanner.Options opt = new DancePlanner.Options();
+                for (int i = 4; i < a.length; i++) {
+                    if (a[i].equals("--no-moves")) {
+                        opt.useMoves = false;
+                    } else {
+                        opt.rate = Float.parseFloat(a[i]);
+                    }
+                }
+                PoseFile in = PoseFile.parse(withScores(read(a[2])));
+                long t0 = System.nanoTime();
+                DancePlanner.Result r = new DancePlanner(lib).plan(in.frames, in.faces, opt);
+                write(a[3], r, (System.nanoTime() - t0) / 1e6);
+                break;
+            }
+            case "live":
+                live(lib, PoseFile.parse(read(a[2])).frames, a[3], a.length > 4 ? Integer.parseInt(a[4]) : 80);
+                break;
+            case "music": {
+                BeatTracker.Result m = beats(new File(a[2]));
+                if (m == null) {
+                    throw new IllegalStateException("找不到穩定節拍");
+                }
+                System.out.printf(Locale.US, "bpm=%.1f beats=%d first=%d ms%n", m.bpm, m.beats.length, m.beats[0]);
+                show(lib, new Choreographer(lib, a.length > 4 ? Long.parseLong(a[4]) : 1).compose(m), a[3]);
+                break;
+            }
+            case "showcase":
+                show(lib, Choreographer.showcase(lib, a.length > 3 ? Float.parseFloat(a[3]) : 110f), a[2]);
+                break;
+            case "fk":
+                fk(lib, new JSONArray(read(a[2])), a[3]);
+                break;
+            default:
+                throw new IllegalArgumentException(a[0]);
+        }
+    }
+
+    /** extract_pose.py 存的是原始 blendshape（faces[].b），在這裡用和 APK 相同的程式換成表情分數。 */
+    private static String withScores(String json) {
+        JSONObject o = new JSONObject(json);
+        JSONArray f = o.optJSONArray("faces");
+        for (int i = 0; f != null && i < f.length(); i++) {
+            JSONObject b = f.getJSONObject(i).optJSONObject("b");
+            if (b != null) {
+                Map<String, Float> m = new HashMap<>();
+                for (String k : b.keySet()) {
+                    m.put(k, (float) b.getDouble(k));
+                }
+                f.getJSONObject(i).put("s", FaceTrack.scores(m));
+            }
+        }
+        return o.toString();
+    }
+
+    private static void show(Library lib, Choreographer.Dance d, String out) throws Exception {
+        write(out, new DancePlanner(lib).fromTrack(d.track, d.actions, d.faces), 0);
+    }
+
+    private static void write(String path, DancePlanner.Result r, double planMs) throws Exception {
+        JSONObject o = new JSONObject(r.timeline.toJson());
+        o.put("target", track(r.target));
+        o.put("stats", new JSONObject().put("errorDeg", r.errorDeg).put("lagMs", r.lagMs).put("shapeDeg", r.shapeDeg)
+                .put("minClearanceMm", r.minClearanceMm).put("safetyFixes", r.safetyFixes)
+                .put("armSeen", r.armSeen).put("planMs", planMs).put("cmds", r.timeline.cmds.size()));
+        Files.write(new File(path).toPath(), o.toString().getBytes(StandardCharsets.UTF_8));
+        System.out.printf(Locale.US, "%s: %.1f s rate=%.2f cmds=%d err=%.1f deg shape=%.1f deg lag=%d ms clearance=%.1f mm fixes=%d "
+                        + "armSeen=%.0f%% moves=%d faces=%d plan=%.0f ms%n", path, r.timeline.durationMs / 1000f,
+                r.timeline.rate, r.timeline.cmds.size(), r.errorDeg, r.shapeDeg, r.lagMs, r.minClearanceMm, r.safetyFixes,
+                r.armSeen * 100, r.timeline.actions.size(), r.timeline.faces.size(), planMs);
+    }
+
+    private static JSONObject track(JointTrack t) {
+        JSONArray q = new JSONArray();
+        for (float[] row : t.q) {
+            JSONArray x = new JSONArray();
+            for (int m = 1; m <= Motors.COUNT; m++) {
+                x.put(Math.round(row[m] * 10) / 10.0);
+            }
+            q.put(x);
+        }
+        return new JSONObject().put("stepMs", t.stepMs).put("q", q);
+    }
+
+    /** 模擬互動模式：每幀在「拍到之後 latency ms」才做決定。 */
+    private static void live(Library lib, List<PoseFrame> frames, String out, int latency) throws Exception {
+        LivePlanner p = new LivePlanner(lib);
+        List<Timeline.Cmd> cmds = new ArrayList<>();
+        long[] cost = new long[frames.size()];
+        for (int i = 0; i < frames.size(); i++) {
+            long t0 = System.nanoTime();
+            cmds.addAll(p.next(frames.get(i), frames.get(i).tMs + latency));
+            cost[i] = System.nanoTime() - t0;
+        }
+        Arrays.sort(cost);
+        Timeline t = new Timeline((int) frames.get(frames.size() - 1).tMs + 1000, 1f, Library.restPose(), cmds,
+                new ArrayList<Timeline.Face>(), new ArrayList<Timeline.Action>());
+        Files.write(new File(out).toPath(), t.toJson().getBytes(StandardCharsets.UTF_8));
+        System.out.printf(Locale.US, "%s: frames=%d cmds=%d decide median=%.2f ms p95=%.2f ms%n", out, frames.size(),
+                cmds.size(), cost[cost.length / 2] / 1e6, cost[cost.length * 95 / 100] / 1e6);
+    }
+
+    /** 每列 10 個馬達角度 → 間隙與左右手的手肘、手端位置。 */
+    private static void fk(Library lib, JSONArray in, String out) throws Exception {
+        JSONArray res = new JSONArray();
+        com.taiwanet.kebbi.solo.Body.ArmPoints p = new com.taiwanet.kebbi.solo.Body.ArmPoints();
+        for (int i = 0; i < in.length(); i++) {
+            float[] q = new float[Motors.COUNT + 1];
+            for (int m = 1; m <= Motors.COUNT; m++) {
+                q[m] = (float) in.getJSONArray(i).getDouble(m - 1);
+            }
+            JSONArray row = new JSONArray().put(lib.body.clearance(q));
+            for (int side = 0; side < 2; side++) {
+                lib.body.solve(side, Motors.armOf(q, side), p);
+                for (float[] v : new float[][]{p.elbow, p.hand}) {
+                    row.put(v[0]).put(v[1]).put(v[2]);
+                }
+            }
+            res.put(row);
+        }
+        Files.write(new File(out).toPath(), res.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 讀 16-bit PCM WAV（只支援標準 44 位元組檔頭），混成單聲道。 */
+    static BeatTracker.Result beats(File wav) throws Exception {
+        try (DataInputStream in = new DataInputStream(new FileInputStream(wav))) {
+            byte[] all = new byte[(int) wav.length()];
+            in.readFully(all);
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(all).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int channels = b.getShort(22), rate = b.getInt(24);
+            float[] pcm = new float[(all.length - 44) / 2 / channels];
+            b.position(44);
+            for (int i = 0; i < pcm.length; i++) {
+                for (int c = 0; c < channels; c++) {
+                    pcm[i] += b.getShort() / 32768f / channels;
+                }
+            }
+            BeatTracker t = new BeatTracker(rate);
+            t.feed(pcm, pcm.length);
+            return t.finish();
+        }
+    }
+
+    private static String read(String path) throws Exception {
+        return new String(Files.readAllBytes(new File(path).toPath()), StandardCharsets.UTF_8);
+    }
+}

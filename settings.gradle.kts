@@ -24,4 +24,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "My Application"
 include(":app")
- 
+
+// 獨立版：整套流程只在 Kebbi 的 CPU 上執行，見 solo/README.md
+include(":solo-core", ":solo-app")
+project(":solo-core").projectDir = file("solo/core")
+project(":solo-app").projectDir = file("solo/app")
