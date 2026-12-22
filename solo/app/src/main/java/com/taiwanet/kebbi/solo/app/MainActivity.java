@@ -574,7 +574,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        if (request == ASK_CAMERA && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+        if (request == ASK_CAMERA && afterPermission != null && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
             afterPermission.run();
         } else {
             say("這個功能需要相機權限");

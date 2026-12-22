@@ -150,7 +150,8 @@ class Tester:
         shown = []
         try:
             offset = self.device.clock()
-            seconds = round(len(photos) * (o["dwell"] + o["gap"]) + 3)
+            spare = 3 + 0.2 * len(photos)       # 讀檔與換圖也要時間，鏡頭要開到最後一張看完
+            seconds = round(len(photos) * (o["dwell"] + o["gap"]) + spare)
             run = self.start(folder, "camera", {"seconds": seconds}, screen=window)
             limit = time.monotonic() + 30
             while not run.events():     # 等鏡頭真的開始送畫面
@@ -164,7 +165,7 @@ class Tester:
                 window.show(images.read(p.file))
                 window.wait(o["dwell"] * 1000)
                 shown.append((p, a + offset, now() + offset))
-            events, r = self.finish(run, 60)
+            events, r = self.finish(run, 60 + spare)
         finally:
             window.close()
         m, d = metrics.screen(events, r, shown)
