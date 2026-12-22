@@ -51,6 +51,8 @@ android {
 dependencies {
     implementation(project(":solo-core"))
     implementation(files(rootProject.file("app/libs/NuwaSDK-2021-07-08_1058_2.1.0.08_e21fe7.aar")))
+    // Nuwa 的 Camera SDK 用它解析結果，AAR 沒有宣告這個相依
+    implementation("com.google.code.gson:gson:2.8.9")
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
     implementation("com.google.mediapipe:tasks-vision:0.10.29")
 }

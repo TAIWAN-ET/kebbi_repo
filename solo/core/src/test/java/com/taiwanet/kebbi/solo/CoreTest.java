@@ -290,6 +290,17 @@ public class CoreTest {
         assertColor(0, 0, 255, px[13]);
     }
 
+    @Test
+    public void rgbSamplingAveragesAndPads() {
+        int red = 0xFFFF0000, blue = 0xFF0000FF;
+        int[] src = {red, red, blue, blue, red, red, blue, blue}, px = new int[4];
+        new RgbFrame(src, 4, 2).sample(2f, 1f, 4f, 2, px);      // 上下各補一列黑
+        assertColor(127, 0, 0, px[0]);
+        assertColor(0, 0, 127, px[3]);
+        new RgbFrame(src, 4, 2).sample(3f, 1f, 2f, 2, px);
+        assertColor(0, 0, 255, px[0]);
+    }
+
     private static void assertColor(int r, int g, int b, int argb) {
         assertEquals(r, argb >> 16 & 255, 4);
         assertEquals(g, argb >> 8 & 255, 4);

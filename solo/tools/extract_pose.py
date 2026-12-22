@@ -14,7 +14,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-POSE_TASK = Path(__file__).resolve().parents[2] / "app/src/main/assets/pose_landmarker_lite.task"
+REPO = Path(__file__).resolve().parents[2]
+POSE_TASK = REPO / "app/src/main/assets/pose_landmarker_lite.task"
+FACE_TASK = REPO / "solo/app/src/main/assets/face_landmarker.task"
 STEP_MS = 100           # 同 VideoAnalyzer.STEP_MS
 FACE_EVERY = 3          # 同 VideoAnalyzer.FACE_EVERY
 BLAZE_SIZE = 320        # 同 BlazePoseEngine.SIZE
@@ -56,7 +58,20 @@ class MoveNet:
         self.net = Interpreter(model_path=path, num_threads=4)
         self.net.allocate_tensors()
         self.i, self.o = self.net.get_input_details()[0], self.net.get_output_details()[0]
+        self.reset()
+
+    def reset(self):
+        """換一支影片。"""
         self.crop = None
+
+    def close(self):
+        pass
+
+    def detect_still(self, rgb):
+        self.reset()
+        k = self.detect(rgb, 0)
+        self.reset()
+        return k
 
     def detect(self, rgb, t):
         self.crop = self.crop or Crop(rgb.shape[1], rgb.shape[0])
@@ -76,14 +91,38 @@ class BlazePose:
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions, vision
         self.mp = mp
-        self.net = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=str(path)), running_mode=vision.RunningMode.VIDEO))
+        self.open = lambda mode: vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(path)), running_mode=getattr(vision.RunningMode, mode)))
+        self.video = self.still = None
+
+    def reset(self):
+        """換一支影片：MediaPipe 沒有清除追蹤狀態的方法，只能重開。"""
+        if self.video:
+            self.video.close()
+            self.video = None
 
     def detect(self, rgb, t):
+        self.video = self.video or self.open("VIDEO")
+        return self.convert(rgb, self.video.detect_for_video(self.input(rgb), int(t)))
+
+    def detect_still(self, rgb):
+        self.still = self.still or self.open("IMAGE")
+        return self.convert(rgb, self.still.detect(self.input(rgb)))
+
+    def close(self):
+        for net in (self.video, self.still):
+            if net:
+                net.close()
+
+    def input(self, rgb):
+        h, w = rgb.shape[:2]
+        img = np.ascontiguousarray(sample(rgb, w / 2, h / 2, max(w, h), BLAZE_SIZE))
+        return self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=img)
+
+    @staticmethod
+    def convert(rgb, r):
         h, w = rgb.shape[:2]
         side = max(w, h)
-        img = np.ascontiguousarray(sample(rgb, w / 2, h / 2, side, BLAZE_SIZE))
-        r = self.net.detect_for_video(self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=img), int(t))
         if not r.pose_landmarks:
             return np.zeros((17, 3))
         p = [r.pose_landmarks[0][i] for i in BLAZE_TO_COCO]
@@ -94,6 +133,9 @@ class BlazePose:
 
 
 class Face:
+    def close(self):
+        self.net.close()
+
     def __init__(self, path):
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions, vision
@@ -112,16 +154,15 @@ class Face:
         return {c.category_name: round(c.score, 4) for c in r.face_blendshapes[0]} if r.face_blendshapes else None
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("video")
-    ap.add_argument("out")
-    ap.add_argument("--movenet")
-    ap.add_argument("--face", help="face_landmarker.task；不給就不辨識表情")
-    a = ap.parse_args()
-    pose = MoveNet(a.movenet) if a.movenet else BlazePose(POSE_TASK)
-    face = Face(a.face) if a.face else None
-    cap = cv2.VideoCapture(a.video)
+def points(k):
+    return [[round(float(x), 1), round(float(y), 1), round(float(s), 3)] for x, y, s in k]
+
+
+def analyze(video, pose, face):
+    """整支影片，回傳 PoseFile 格式。face 可以是 None。"""
+    cap = cv2.VideoCapture(str(video))
+    if not cap.isOpened():
+        raise SystemExit(f"打不開影片 {video}")
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
     frames, faces, due, i, w, h = [], [], 0, 0, 0, 0
     while True:
@@ -137,9 +178,22 @@ def main():
         k = pose.detect(rgb, t)
         if face and len(frames) % FACE_EVERY == 0:
             faces.append({"t": round(t), "b": face.detect(rgb, k)})
-        frames.append({"t": round(t), "k": [[round(float(x), 1), round(float(y), 1), round(float(s), 3)] for x, y, s in k]})
-    Path(a.out).write_text(json.dumps({"source": pose.name, "width": w, "height": h, "fps": 1000 / STEP_MS,
-                                       "frames": frames, "faces": faces}))
+        frames.append({"t": round(t), "k": points(k)})
+    return {"source": pose.name, "width": w, "height": h, "fps": 1000 / STEP_MS, "frames": frames, "faces": faces}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("video")
+    ap.add_argument("out")
+    ap.add_argument("--movenet")
+    ap.add_argument("--face", help="face_landmarker.task；不給就不辨識表情")
+    a = ap.parse_args()
+    pose = MoveNet(a.movenet) if a.movenet else BlazePose(POSE_TASK)
+    face = Face(a.face) if a.face else None
+    out = analyze(a.video, pose, face)
+    Path(a.out).write_text(json.dumps(out))
+    frames, faces = out["frames"], out["faces"]
     seen = sum(max(k[2] for k in f["k"]) > 0.3 for f in frames)
     print(f"{a.out}: {len(frames)} 幀，{seen} 幀看到人，{sum(bool(f['b']) for f in faces)}/{len(faces)} 次看到臉")
 

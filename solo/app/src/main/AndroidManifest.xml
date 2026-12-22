@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Nuwa SDK 帶進來但用不到的權限。INTERNET 由 MediaPipe 帶進來（使用統計），
          不能移除：它的回報程式沒有權限時會丟 SecurityException，可能讓 App 當掉 -->
     <uses-permission android:name="android.permission.INSTALL_PACKAGES" tools:node="remove" />
@@ -28,5 +30,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".KeepAlive"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

@@ -10,6 +10,7 @@ import android.media.MediaFormat;
 import android.net.Uri;
 
 import com.taiwanet.kebbi.solo.BeatTracker;
+import com.taiwanet.kebbi.solo.Frame;
 import com.taiwanet.kebbi.solo.YuvFrame;
 
 import java.io.IOException;
@@ -25,7 +26,7 @@ final class Media {
 
     interface FrameSink {
         /** frame 只在這次呼叫中有效。 @return false = 停止 */
-        boolean onFrame(YuvFrame frame, long tMs, long durationMs);
+        boolean onFrame(Frame frame, long tMs, long durationMs);
     }
 
     interface Cancel {

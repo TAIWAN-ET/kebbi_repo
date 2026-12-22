@@ -4,13 +4,14 @@ import android.content.Context;
 import android.graphics.Bitmap;
 
 import com.google.mediapipe.framework.image.BitmapImageBuilder;
+import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
 import com.google.mediapipe.tasks.core.BaseOptions;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker;
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarkerResult;
+import com.taiwanet.kebbi.solo.Frame;
 import com.taiwanet.kebbi.solo.PoseFrame;
-import com.taiwanet.kebbi.solo.YuvFrame;
 
 import java.util.List;
 
@@ -22,15 +23,21 @@ final class BlazePoseEngine implements PoseEngine {
     /** BlazePose 33 點中對應 COCO 17 點的編號。 */
     private static final int[] TO_COCO = {0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28};
 
-    private final PoseLandmarker net;
+    private final Context context;
+    /** 連續影像與單張照片要用不同的模式開啟，第一次用到才載入。 */
+    private PoseLandmarker video, still;
     private final int[] argb = new int[SIZE * SIZE];
     private final Bitmap bitmap = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888);
     private long lastMs = -1;
 
     BlazePoseEngine(Context context) {
-        net = PoseLandmarker.createFromOptions(context, PoseLandmarker.PoseLandmarkerOptions.builder()
+        this.context = context;
+    }
+
+    private PoseLandmarker open(RunningMode mode) {
+        return PoseLandmarker.createFromOptions(context, PoseLandmarker.PoseLandmarkerOptions.builder()
                 .setBaseOptions(BaseOptions.builder().setModelAssetPath(MODEL).build())
-                .setRunningMode(RunningMode.VIDEO)
+                .setRunningMode(mode)
                 .setNumPoses(1)
                 .build());
     }
@@ -41,12 +48,26 @@ final class BlazePoseEngine implements PoseEngine {
     }
 
     @Override
-    public PoseFrame detect(YuvFrame frame, long tMs) {
-        float side = Math.max(frame.width, frame.height);
-        frame.sample(frame.width / 2f, frame.height / 2f, side, SIZE, argb);
-        bitmap.setPixels(argb, 0, SIZE, 0, 0, SIZE, SIZE);
+    public PoseFrame detect(Frame frame, long tMs) {
+        video = video == null ? open(RunningMode.VIDEO) : video;
         lastMs = Math.max(lastMs + 1, tMs);
-        PoseLandmarkerResult r = net.detectForVideo(new BitmapImageBuilder(bitmap).build(), lastMs);
+        return convert(video.detectForVideo(input(frame), lastMs), frame, tMs);
+    }
+
+    @Override
+    public PoseFrame detectStill(Frame frame) {
+        still = still == null ? open(RunningMode.IMAGE) : still;
+        return convert(still.detect(input(frame)), frame, 0);
+    }
+
+    private MPImage input(Frame frame) {
+        frame.sample(frame.width / 2f, frame.height / 2f, Math.max(frame.width, frame.height), SIZE, argb);
+        bitmap.setPixels(argb, 0, SIZE, 0, 0, SIZE, SIZE);
+        return new BitmapImageBuilder(bitmap).build();
+    }
+
+    private static PoseFrame convert(PoseLandmarkerResult r, Frame frame, long tMs) {
+        float side = Math.max(frame.width, frame.height);
         PoseFrame f = new PoseFrame(tMs);
         if (r.landmarks().isEmpty()) {
             return f;
@@ -65,6 +86,10 @@ final class BlazePoseEngine implements PoseEngine {
 
     @Override
     public void close() {
-        net.close();
+        for (PoseLandmarker n : new PoseLandmarker[]{video, still}) {
+            if (n != null) {
+                n.close();
+            }
+        }
     }
 }

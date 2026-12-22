@@ -1,0 +1,4 @@
+opencv-python
+numpy
+# --pc 或 --compare-pc 才需要
+mediapipe

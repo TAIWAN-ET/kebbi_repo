@@ -17,6 +17,7 @@ import android.provider.OpenableColumns;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
@@ -61,6 +62,7 @@ public final class MainActivity extends Activity {
 
     private static final String TAG = "KebbiSolo";
     private static final int PICK_VIDEO = 1, PICK_MUSIC = 2, ASK_CAMERA = 3;
+    private static final int MANUAL_TEST_SECONDS = 300, NUWA_TEST_SECONDS = 20;
     /** 離線分析時可以吃滿 CPU；互動時留核心給相機與系統。 */
     private static final int OFFLINE_THREADS = 4, LIVE_THREADS = 3;
 
@@ -75,6 +77,11 @@ public final class MainActivity extends Activity {
     private SharedPreferences prefs;
     private TextView status;
     private SurfaceView video;
+    private VisionView vision;
+    /** 正在播放的影音；和 release 之間用 playerLock 互斥。 */
+    private MediaPlayer playing;
+    private final Object playerLock = new Object();
+    private Runnable afterPermission;
     private Button rateButton, syncButton, cameraButton;
 
     @Override
@@ -83,6 +90,7 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         buildUi();
+        KeepAlive.start(this);
         try (InputStream in = getAssets().open("kebbi_motion_library.json")) {
             ByteArrayOutputStream all = new ByteArrayOutputStream();
             byte[] b = new byte[65536];
@@ -109,6 +117,7 @@ public final class MainActivity extends Activity {
         current.set(true);
         worker.execute(driver::release);
         worker.shutdown();
+        KeepAlive.stop(this);
         super.onDestroy();
     }
 
@@ -142,6 +151,9 @@ public final class MainActivity extends Activity {
             case "bench":
                 benchmark();
                 break;
+            case "test":
+                test(intent);
+                break;
             case "stop":
                 stop();
                 break;
@@ -158,7 +170,7 @@ public final class MainActivity extends Activity {
             VideoAnalyzer analyzer = new VideoAnalyzer(this);
             try (PoseEngine engine = openEngine(OFFLINE_THREADS)) {
                 long[] shown = {0};
-                poses = analyzer.analyze(uri, key(uri), engine, cancel, (done, total) -> {
+                poses = analyzer.analyze(uri, analyzer.cacheFile(key(uri), engine), engine, cancel, (done, total) -> {
                     if (done - shown[0] >= 500 || done == 0) {
                         shown[0] = done;
                         say(String.format(Locale.US, "分析影片 %.0f / %.0f 秒（%s）", done / 1000f, total / 1000f, engine.name()));
@@ -210,21 +222,18 @@ public final class MainActivity extends Activity {
     }
 
     private void live() {
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.CAMERA}, ASK_CAMERA);
+        if (!hasCamera()) {
+            askCamera(this::live);
             return;
         }
-        int[] degrees = {0, 90, 180, 270};
-        int turned = getWindowManager().getDefaultDisplay().getRotation();
-        int display = degrees[turned == Surface.ROTATION_0 ? 0 : turned == Surface.ROTATION_90 ? 1
-                : turned == Surface.ROTATION_180 ? 2 : 3];
+        int display = displayDegrees();
         start("開啟相機", cancel -> {
             if (!moveTo(Library.restPose(), cancel)) {
                 return;
             }
             driver.showFace(on("face", true));
             try (PoseEngine engine = openEngine(LIVE_THREADS)) {
-                JSONObject report = new LiveSession(this, lib, driver).run(engine, display, prefs.getInt("camera", 0),
+                JSONObject report = new LiveSession(lib, driver).run(this, engine, display, prefs.getInt("camera", 0),
                         cancel, (fps, pose, age, seen) -> say(String.format(Locale.US,
                                 "%s　每秒 %.1f 幀，姿態 %.0f ms，拍到畫面到下指令 %.0f ms",
                                 seen ? "看到你了" : "沒看到人，請站到鏡頭前", fps, pose, age)));
@@ -233,6 +242,105 @@ public final class MainActivity extends Activity {
                 driver.showFace(false);
             }
         });
+    }
+
+    private boolean hasCamera() {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void askCamera(Runnable then) {
+        afterPermission = then;
+        requestPermissions(new String[]{Manifest.permission.CAMERA}, ASK_CAMERA);
+    }
+
+    private int displayDegrees() {
+        int turned = getWindowManager().getDefaultDisplay().getRotation();
+        return turned == Surface.ROTATION_90 ? 90 : turned == Surface.ROTATION_180 ? 180
+                : turned == Surface.ROTATION_270 ? 270 : 0;
+    }
+
+    // ------------------------------------------------------------------ 測試（馬達不動）
+
+    private void manualTest(String name, int seconds) {
+        if (!hasCamera()) {
+            askCamera(() -> manualTest(name, seconds));
+            return;
+        }
+        test(new Intent().putExtra("case", name).putExtra("seconds", seconds)
+                .putExtra("id", "manual_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())));
+    }
+
+    /**
+     * 電腦端測試工具（solo/testing/kebbi_test.py）的入口。結果寫在 {@link TestRun} 的資料夾，
+     * 失敗也會寫 report.json，讓電腦知道不用再等。
+     */
+    private void test(Intent intent) {
+        String name = String.valueOf(intent.getStringExtra("case")), id = String.valueOf(intent.getStringExtra("id"));
+        int seconds = Math.max(1, intent.getIntExtra("seconds", 20)), display = displayDegrees();
+        start("測試：" + name, cancel -> {
+            try (TestRun run = new TestRun(this, id)) {
+                JSONObject report = new JSONObject();
+                try {
+                    report = runTest(name, intent, run, seconds, display, cancel);
+                    if (cancel.get()) {
+                        report.put("error", "已取消");
+                    }
+                } catch (Exception | LinkageError e) {
+                    Log.e(TAG, name, e);
+                    report.put("error", e.toString());
+                } finally {
+                    runOnUiThread(() -> vision.setVisibility(View.GONE));
+                }
+                run.finish(report.put("case", name));
+                say((report.has("error") ? "測試失敗：" + report.getString("error") : "測試完成") + "\n結果：" + run.dir);
+            }
+        });
+    }
+
+    private JSONObject runTest(String name, Intent intent, TestRun run, int seconds, int display, AtomicBoolean cancel)
+            throws Exception {
+        switch (name) {
+            case "info":
+                driver.awaitReady();
+                return DeviceInfo.read(this, driver, lib);
+            case "bench":
+                return new Benchmark(cancel, this::say).run(this, lib, driver);
+            case "images":
+                try (PoseEngine engine = openEngine(OFFLINE_THREADS)) {
+                    return new VisionTest(this, run, engine, cancel).images();
+                }
+            case "video":
+                File[] files = run.input.listFiles(File::isFile);
+                if (files == null || files.length != 1) {
+                    throw new IOException("需要剛好一支影片：" + run.input);
+                }
+                try (PoseEngine engine = openEngine(OFFLINE_THREADS)) {
+                    long[] shown = {0};
+                    return new VisionTest(this, run, engine, cancel).video(files[0], (done, total) -> {
+                        if (done - shown[0] >= 1000) {
+                            shown[0] = done;
+                            say(String.format(Locale.US, "測試影片 %.0f / %.0f 秒", done / 1000f, total / 1000f));
+                        }
+                    });
+                }
+            case "camera":
+                runOnUiThread(() -> vision.setVisibility(View.VISIBLE));
+                try (PoseEngine engine = openEngine(LIVE_THREADS)) {
+                    return new VisionTest(this, run, engine, cancel).camera(display, prefs.getInt("camera", 0), seconds,
+                            v -> runOnUiThread(() -> {
+                                vision.show(v);
+                                status.setText(v.text);
+                            }));
+                }
+            case "nuwa":
+                return NuwaCameraTest.run(this, run, seconds, intent.getBooleanExtra("recognition", false),
+                        intent.getBooleanExtra("together", false), cancel, this::say);
+            case "faces":
+                return FaceAnimationTest.run(driver, run, lib, intent.getStringExtra("names"),
+                        intent.getIntExtra("holdMs", 3000), cancel);
+            default:
+                throw new IllegalArgumentException("不認得的測試：" + name);
+        }
     }
 
     private void benchmark() {
@@ -285,8 +393,11 @@ public final class MainActivity extends Activity {
             }
         } finally {
             driver.showFace(false);
-            if (player != null) {
-                player.release();
+            synchronized (playerLock) {
+                playing = null;
+                if (player != null) {
+                    player.release();
+                }
             }
         }
     }
@@ -303,10 +414,10 @@ public final class MainActivity extends Activity {
         p.setDataSource(this, uri);
         Semaphore attached = new Semaphore(0);
         runOnUiThread(() -> {
-            Surface s = video.getHolder().getSurface();
-            if (s != null && s.isValid()) {
-                p.setDisplay(video.getHolder());
+            synchronized (playerLock) {
+                playing = p;
             }
+            display(video.getHolder());
             attached.release();
         });
         attached.tryAcquire(1, TimeUnit.SECONDS);
@@ -314,6 +425,16 @@ public final class MainActivity extends Activity {
         int w = p.getVideoWidth(), h = p.getVideoHeight();
         runOnUiThread(() -> fitVideo(w, h));
         return p;
+    }
+
+    /** Kebbi 的臉蓋上來時畫面會被收走，先讓播放器放開它，只播聲音；回來再接上。 */
+    private void display(SurfaceHolder holder) {
+        synchronized (playerLock) {
+            if (playing != null) {
+                Surface s = holder == null ? null : holder.getSurface();
+                playing.setDisplay(s != null && s.isValid() ? holder : null);
+            }
+        }
     }
 
     private void fitVideo(int w, int h) {
@@ -454,9 +575,9 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == ASK_CAMERA && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-            live();
+            afterPermission.run();
         } else {
-            say("互動模式需要相機權限");
+            say("這個功能需要相機權限");
         }
     }
 
@@ -488,6 +609,8 @@ public final class MainActivity extends Activity {
         syncButton = button(panel, "", () -> cycle("sync", 0, 20, -100, 200));
         cameraButton = button(panel, "", () -> cycle("camera", 0, 90, 0, 270));
         button(panel, "效能量測", this::benchmark);
+        button(panel, "鏡頭與表情測試", () -> manualTest("camera", MANUAL_TEST_SECONDS));
+        button(panel, "女媧相機測試", () -> manualTest("nuwa", NUWA_TEST_SECONDS));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
         root.addView(scroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1));
@@ -495,6 +618,25 @@ public final class MainActivity extends Activity {
         FrameLayout stage = new FrameLayout(this);
         video = new SurfaceView(this);
         stage.addView(video, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        video.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                display(holder);
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                display(null);
+            }
+        });
+        vision = new VisionView(this);
+        vision.setVisibility(View.GONE);
+        stage.addView(vision, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         status = new TextView(this);
         status.setTextColor(Color.WHITE);

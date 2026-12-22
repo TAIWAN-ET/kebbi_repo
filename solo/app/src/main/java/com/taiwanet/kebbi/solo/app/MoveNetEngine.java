@@ -4,8 +4,8 @@ import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 
 import com.taiwanet.kebbi.solo.CropTracker;
+import com.taiwanet.kebbi.solo.Frame;
 import com.taiwanet.kebbi.solo.PoseFrame;
-import com.taiwanet.kebbi.solo.YuvFrame;
 
 import org.tensorflow.lite.DataType;
 import org.tensorflow.lite.Interpreter;
@@ -72,7 +72,7 @@ final class MoveNetEngine implements PoseEngine {
     }
 
     @Override
-    public PoseFrame detect(YuvFrame frame, long tMs) {
+    public PoseFrame detect(Frame frame, long tMs) {
         if (crop == null) {
             crop = new CropTracker(frame.width, frame.height);
         }
@@ -96,6 +96,14 @@ final class MoveNetEngine implements PoseEngine {
             f.score[k] = o[2];
         }
         crop.update(f);
+        return f;
+    }
+
+    @Override
+    public PoseFrame detectStill(Frame frame) {
+        crop = null;
+        PoseFrame f = detect(frame, 0);
+        crop = null;
         return f;
     }
 

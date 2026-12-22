@@ -1,7 +1,7 @@
 package com.taiwanet.kebbi.solo.app;
 
+import com.taiwanet.kebbi.solo.Frame;
 import com.taiwanet.kebbi.solo.PoseFrame;
-import com.taiwanet.kebbi.solo.YuvFrame;
 
 import java.io.Closeable;
 
@@ -11,7 +11,10 @@ interface PoseEngine extends Closeable {
     String name();
 
     /** @param tMs 必須遞增 */
-    PoseFrame detect(YuvFrame frame, long tMs);
+    PoseFrame detect(Frame frame, long tMs);
+
+    /** 單張照片，和前後的呼叫無關，不沿用上一幀的位置。 */
+    PoseFrame detectStill(Frame frame);
 
     @Override
     void close();

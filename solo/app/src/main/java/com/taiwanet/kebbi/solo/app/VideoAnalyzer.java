@@ -42,11 +42,15 @@ final class VideoAnalyzer {
         this.context = context;
     }
 
-    /** @param key 影片的識別（檔名與大小） @return null = 被取消 */
-    PoseFile analyze(Uri uri, String key, PoseEngine engine, AtomicBoolean cancel, Progress progress)
-            throws IOException, JSONException, InterruptedException {
-        File cache = new File(folder(context, "poses"), key.replaceAll("[^\\p{L}\\p{N}._-]", "_") + "."
+    /** @param key 影片的識別（檔名與大小） */
+    File cacheFile(String key, PoseEngine engine) throws IOException {
+        return new File(folder(context, "poses"), key.replaceAll("[^\\p{L}\\p{N}._-]", "_") + "."
                 + engine.getClass().getSimpleName() + ".json");
+    }
+
+    /** @param cache 結果存放處；已經存在就直接讀 @return null = 被取消 */
+    PoseFile analyze(Uri uri, File cache, PoseEngine engine, AtomicBoolean cancel, Progress progress)
+            throws IOException, JSONException, InterruptedException {
         if (cache.isFile()) {
             try {
                 return PoseFile.parse(new String(Files.readAllBytes(cache.toPath()), StandardCharsets.UTF_8));
@@ -69,7 +73,7 @@ final class VideoAnalyzer {
                         int[] crop = FaceEngine.crop(frame, p);
                         faces.add(faceThread.submit(() -> {
                             long t1 = System.nanoTime();
-                            FaceTrack.Sample s = new FaceTrack.Sample(t, faceEngine.detect(crop));
+                            FaceTrack.Sample s = sample(t, faceEngine.detect(crop));
                             face.since(t1);
                             return s;
                         }));
@@ -98,6 +102,10 @@ final class VideoAnalyzer {
                 .put("poseMs", pose.json()).put("faceMs", face.json());
         Files.write(cache.toPath(), out.toJson().getBytes(StandardCharsets.UTF_8));
         return out;
+    }
+
+    static FaceTrack.Sample sample(long tMs, FaceEngine.Face face) {
+        return new FaceTrack.Sample(tMs, face == null ? null : face.scores);
     }
 
     private static void waitFor(List<Future<FaceTrack.Sample>> list, int index) {

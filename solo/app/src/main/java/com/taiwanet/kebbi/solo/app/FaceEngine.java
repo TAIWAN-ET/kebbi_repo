@@ -10,9 +10,9 @@ import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult;
 import com.taiwanet.kebbi.solo.FaceTrack;
+import com.taiwanet.kebbi.solo.Frame;
 import com.taiwanet.kebbi.solo.PoseCleaner;
 import com.taiwanet.kebbi.solo.PoseFrame;
-import com.taiwanet.kebbi.solo.YuvFrame;
 
 import java.io.Closeable;
 import java.util.HashMap;
@@ -40,7 +40,7 @@ final class FaceEngine implements Closeable {
                 .build());
     }
 
-    static int[] crop(YuvFrame frame, PoseFrame p) {
+    static int[] crop(Frame frame, PoseFrame p) {
         float cx = frame.width / 2f, cy = frame.height / 2f, side = Math.max(frame.width, frame.height);
         if (p.score[PoseFrame.NOSE] > PoseCleaner.MIN_SCORE) {      // 沒看到鼻子（例如臉部特寫）就找整張畫面
             cx = p.x[PoseFrame.NOSE];
@@ -57,8 +57,19 @@ final class FaceEngine implements Closeable {
         return Math.min(p.score[a], p.score[b]) > PoseCleaner.MIN_SCORE ? Math.abs(p.x[a] - p.x[b]) : 0f;
     }
 
-    /** @return 五種表情分數（順序同 {@link FaceTrack#NAMES}）；沒看到臉回傳 null */
-    float[] detect(int[] argb) {
+    /** 一張臉：五種表情分數（順序同 {@link FaceTrack#NAMES}）與原始 blendshape。 */
+    static final class Face {
+        final float[] scores;
+        final Map<String, Float> blendshapes;
+
+        Face(Map<String, Float> blendshapes) {
+            this.blendshapes = blendshapes;
+            scores = FaceTrack.scores(blendshapes);
+        }
+    }
+
+    /** @return 沒看到臉回傳 null */
+    Face detect(int[] argb) {
         bitmap.setPixels(argb, 0, SIZE, 0, 0, SIZE, SIZE);
         FaceLandmarkerResult r = net.detect(new BitmapImageBuilder(bitmap).build());
         if (!r.faceBlendshapes().isPresent() || r.faceBlendshapes().get().isEmpty()) {
@@ -68,7 +79,7 @@ final class FaceEngine implements Closeable {
         for (Category c : r.faceBlendshapes().get().get(0)) {
             b.put(c.categoryName(), c.score());
         }
-        return FaceTrack.scores(b);
+        return new Face(b);
     }
 
     @Override

@@ -5,13 +5,9 @@ import java.nio.ByteBuffer;
 /**
  * 解碼器或相機給的 YUV 4:2:0 畫面。只對模型需要的像素取樣並轉成 RGB，
  * 不先把整張 1080p 轉成 Bitmap（那是舊流程在 Kebbi CPU 上的大宗開銷）。
- *
- * <p>座標一律是「轉正之後」的像素座標。
  */
-public final class YuvFrame {
+public final class YuvFrame extends Frame {
 
-    /** 轉正後的寬高。 */
-    public final int width, height;
     private final ByteBuffer y, u, v;
     private final int yRow, yStep, uvRow, uvStep, left, top, rawW, rawH, rotation;
 
@@ -21,6 +17,7 @@ public final class YuvFrame {
      */
     public YuvFrame(ByteBuffer y, int yRow, int yStep, ByteBuffer u, ByteBuffer v, int uvRow, int uvStep,
                     int left, int top, int rawW, int rawH, int rotation) {
+        super(rotation % 180 != 0 ? rawH : rawW, rotation % 180 != 0 ? rawW : rawH);
         this.y = y;
         this.u = u;
         this.v = v;
@@ -33,12 +30,9 @@ public final class YuvFrame {
         this.rawW = rawW;
         this.rawH = rawH;
         this.rotation = ((rotation % 360) + 360) % 360;
-        boolean swap = this.rotation % 180 != 0;
-        width = swap ? rawH : rawW;
-        height = swap ? rawW : rawH;
     }
 
-    /** 以 (cx, cy) 為中心、邊長 side 的正方形 → size×size 的 ARGB；超出畫面補黑。 */
+    @Override
     public void sample(float cx, float cy, float side, int size, int[] argb) {
         float step = side / size, x0 = cx - side / 2f + step / 2f, y0 = cy - side / 2f + step / 2f;
         int half = step >= 2f ? Math.round(step / 4f) : 0;      // 縮小超過一半時亮度取 4 點平均，減少鋸齒

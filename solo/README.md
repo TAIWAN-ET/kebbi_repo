@@ -11,6 +11,7 @@
 | [docs/motion-library-contents.md](docs/motion-library-contents.md) | 29 支舞步與限位一覽（自動產生），圖在 [docs/moves.png](docs/moves.png) |
 | [docs/simulation.md](docs/simulation.md) | MuJoCo 驗證方法、結果與限制 |
 | [docs/on-robot.md](docs/on-robot.md) | 安裝、操作、第一次上機的檢查順序 |
+| [docs/testing.md](docs/testing.md) | 從電腦測試鏡頭分析與表情辨識；女媧 SDK 能做什麼、不能做什麼 |
 
 ## 資料夾
 
@@ -21,6 +22,7 @@ solo/
   library/   舞步定義、產生動作庫的程式；dist/ 是打包進 APK 的成品
   sim/       用 MuJoCo 重播演出、檢查碰撞
   tools/     電腦上用的影片分析與命令列工具
+  testing/   從電腦測試 Kebbi 的工具：送照片或影片進去，收結果、算準確率與延遲、產生報告
 ```
 
 ## 編譯

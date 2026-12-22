@@ -28,22 +28,33 @@ final class KebbiDriver {
     private NuwaRobotManager robot;
     /** 換臉的 AIDL 呼叫放在另一條執行緒，不拖慢馬達。 */
     private final ExecutorService faceThread = Executors.newSingleThreadExecutor();
+    /** 第二版的臉有正式的換臉 API；第一版只能當成動作播放。 */
+    private final boolean faceV2;
     private boolean faceShown, waited;
     private final float[] last = Library.restPose();
-    private final IonCompleteListener.Stub faceDone = new IonCompleteListener.Stub() {
-        @Override
-        public void onComplete(String name) {
-        }
-    };
+
+    interface Done {
+        void onComplete(String name);
+    }
 
     KebbiDriver(Context context, Library lib) {
         this.lib = lib;
+        faceV2 = faceVersion(context) >= UnityFaceManager.FACE_CONTROL_VERSION_V2;
         try {
             // 順序固定：先 ApiManager，再 NuwaRobotManager
             api = ApiManager.getInstance().init(context, context.getPackageName());
             robot = NuwaRobotManager.getInstance().init(context);
         } catch (RuntimeException | LinkageError e) {
             Log.w(TAG, "不是 Kebbi，或 Nuwa 服務無法使用：" + e);
+        }
+    }
+
+    /** 臉部控制的版本；0 = 沒有（不是 Kebbi）。 */
+    static int faceVersion(Context context) {
+        try {
+            return UnityFaceManager.getDeviceSupport(context);
+        } catch (RuntimeException | LinkageError e) {
+            return UnityFaceManager.FACE_CONTROL_VERSION_NONE;
         }
     }
 
@@ -93,18 +104,41 @@ final class KebbiDriver {
 
     /** @param expression {@link com.taiwanet.kebbi.solo.FaceTrack#NAMES} 之一；neutral 回到預設臉 */
     void face(String expression) {
-        String animation = lib.faces.get(expression);
+        play(lib.faces.get(expression), faceV2, name -> { });
+    }
+
+    /**
+     * @param animation 動畫名稱；空字串或 null 回到預設臉
+     * @param faceApi   true 用 playFaceAnimation，false 用 playMotion
+     * @param done      playMotion 播完時呼叫；playFaceAnimation 沒有完成通知
+     */
+    void play(String animation, boolean faceApi, Done done) {
         faceThread.execute(() -> {
             UnityFaceManager f = UnityFaceManager.getInstance();
             if (!ready() || f == null || !f.isServiceConnected()) {
                 return;
             }
-            if (animation == null || animation.isEmpty()) {
+            boolean normal = animation == null || animation.isEmpty();
+            if (faceApi && normal) {
+                f.playFaceAnimationDefault();
+            } else if (faceApi) {
+                f.playFaceAnimation(animation);
+            } else if (normal) {
                 f.stopMotion();
             } else {
-                f.playMotion(animation, faceDone);
+                f.playMotion(animation, new IonCompleteListener.Stub() {
+                    @Override
+                    public void onComplete(String name) {
+                        done.onComplete(name);
+                    }
+                });
             }
         });
+    }
+
+    boolean faceConnected() {
+        UnityFaceManager f = ready() ? UnityFaceManager.getInstance() : null;
+        return f != null && f.isServiceConnected();
     }
 
     /** 把 Kebbi 的臉叫到最上層（會蓋住 App 畫面），或收起來。 */

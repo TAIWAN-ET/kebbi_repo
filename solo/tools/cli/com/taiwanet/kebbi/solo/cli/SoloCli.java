@@ -36,6 +36,7 @@ import java.util.Map;
  *   music     library.json audio.wav  out.json [seed]
  *   showcase  library.json out.json [bpm]
  *   fk        library.json q.json out.json      （對照 MuJoCo 用）
+ *   faces     library.json events.jsonl         （測試工具在電腦上跑時，補上表情分數與穩定後的表情）
  * </pre>
  */
 public final class SoloCli {
@@ -76,6 +77,9 @@ public final class SoloCli {
             case "fk":
                 fk(lib, new JSONArray(read(a[2])), a[3]);
                 break;
+            case "faces":
+                faces(new File(a[2]));
+                break;
             default:
                 throw new IllegalArgumentException(a[0]);
         }
@@ -88,14 +92,40 @@ public final class SoloCli {
         for (int i = 0; f != null && i < f.length(); i++) {
             JSONObject b = f.getJSONObject(i).optJSONObject("b");
             if (b != null) {
-                Map<String, Float> m = new HashMap<>();
-                for (String k : b.keySet()) {
-                    m.put(k, (float) b.getDouble(k));
-                }
-                f.getJSONObject(i).put("s", FaceTrack.scores(m));
+                f.getJSONObject(i).put("s", scores(b));
             }
         }
         return o.toString();
+    }
+
+    private static float[] scores(JSONObject b) {
+        Map<String, Float> m = new HashMap<>();
+        for (String k : b.keySet()) {
+            m.put(k, (float) b.getDouble(k));
+        }
+        return FaceTrack.scores(m);
+    }
+
+    /** 逐行補上 s、label；有 taken 的（鏡頭測試）再補 stable，和 APK 寫的 events.jsonl 格式相同。 */
+    private static void faces(File file) throws Exception {
+        FaceTrack.Switcher switcher = new FaceTrack.Switcher();
+        String stable = FaceTrack.NAMES[0];
+        StringBuilder out = new StringBuilder();
+        for (String line : Files.readAllLines(file.toPath(), StandardCharsets.UTF_8)) {
+            JSONObject o = new JSONObject(line);
+            JSONObject b = o.optJSONObject("b");
+            float[] s = b == null ? null : scores(b);
+            if (s != null) {
+                o.put("s", s).put("label", FaceTrack.NAMES[FaceTrack.best(s)]);
+            }
+            if (o.getString("type").equals("face")) {
+                String change = switcher.next(new FaceTrack.Sample(o.getLong("taken"), s));
+                stable = change == null ? stable : change;
+                o.put("stable", stable);
+            }
+            out.append(o).append('\n');
+        }
+        Files.write(file.toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private static void show(Library lib, Choreographer.Dance d, String out) throws Exception {
