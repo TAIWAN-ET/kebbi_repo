@@ -155,6 +155,10 @@ final class LiveSession {
             }
         } finally {
             driver.hold();
+            // 相機還在開啟中就按停止：等它開好再關，否則相機會一直被佔住
+            for (int i = 0; i < 20 && device.get() == null && error.get() == null; i++) {
+                Thread.sleep(100);
+            }
             CameraDevice d = device.getAndSet(null);
             if (d != null) {
                 d.close();
