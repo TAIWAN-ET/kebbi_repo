@@ -2,6 +2,7 @@
 """假的 adb，給 test_kebbi_test.py 用：檔案操作在暫存資料夾真的執行，App 則回傳固定的結果。
 
 App 的規則：每張照片與鏡頭看到的都是 happy；檔名 0001.jpg 看不到臉；只有名稱 REAL 的動畫會讓臉改變。
+換臉時把名稱寫進 FAKE_ROOT/face，FakeWebcam 依檔案的修改時間決定臉什麼時候「看得到」。
 """
 import json
 import os
@@ -68,6 +69,7 @@ def work(x):
                 (ROOT / "face").write_text(name)
                 event("face_start", **o)
                 time.sleep(3)
+                event("face_end", **o)
                 (ROOT / "face").write_text("")
         elif x["case"] == "nuwa":
             event("nuwa", module="faceDetection", processMs=40, data='[{"left":1}]')

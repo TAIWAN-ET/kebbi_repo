@@ -15,6 +15,7 @@ import mmap
 import os
 import select
 import struct
+import time
 
 # ioctl 編號（_IOWR('V', n, size)），x86_64
 VIDIOC_QUERYCAP = 0x80685600
@@ -31,6 +32,9 @@ BUF_TYPE_VIDEO_CAPTURE = 1
 MEMORY_MMAP = 1
 FIELD_ANY = 0
 PIX_FMT_MJPEG = int.from_bytes(b"MJPG", "little")
+
+TIMESTAMP_MASK = 0xE000            # v4l2_buffer.flags 裡時間戳記的種類
+TIMESTAMP_MONOTONIC = 0x2000
 
 V4L2_BUFFER_SIZE = 88
 V4L2_FORMAT_SIZE = 208
@@ -122,15 +126,26 @@ class V4L2Camera:
 
     def read(self, timeout: float = 5.0) -> bytes:
         """等下一幀，回傳 JPEG bytes。"""
+        return self.read_timed(timeout)[0]
+
+    def read_timed(self, timeout: float = 5.0) -> tuple[bytes, float, bool]:
+        """等下一幀，回傳 (JPEG, 拍到的時間, 時間是否來自驅動程式)。
+
+        時間和 time.monotonic() 同一個時鐘（秒）。UVC 驅動在收到這一幀的第一個封包時記時間，
+        大約是曝光結束；驅動沒給 monotonic 時間時改用取到幀的當下，會晚一點。"""
         r, _, _ = select.select([self.fd], [], [], timeout)
         if not r:
             raise TimeoutError("鏡頭沒有回應")
+        got = time.monotonic()
         buf = self._buf()
         fcntl.ioctl(self.fd, VIDIOC_DQBUF, buf)
-        index, _, used = struct.unpack_from("III", buf, 0)
+        index, _, used, flags = struct.unpack_from("IIII", buf, 0)
+        sec, usec = struct.unpack_from("qq", buf, 24)      # struct timeval timestamp
         data = self._maps[index][:used]
         fcntl.ioctl(self.fd, VIDIOC_QBUF, buf)
-        return fix_jpeg(bytes(data))
+        t = sec + usec / 1e6
+        kernel = flags & TIMESTAMP_MASK == TIMESTAMP_MONOTONIC and 0 <= got - t < 1.0
+        return fix_jpeg(bytes(data)), (t if kernel else got), kernel
 
     def close(self):
         if getattr(self, "_streaming", False):
@@ -149,7 +164,6 @@ class V4L2Camera:
 
 if __name__ == "__main__":
     import sys
-    import time
     dev = sys.argv[1] if len(sys.argv) > 1 else "/dev/video0"
     cam = V4L2Camera(dev)
     t0 = time.time()

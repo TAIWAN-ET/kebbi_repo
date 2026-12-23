@@ -7,15 +7,21 @@
     python3 station.py get <分支>               # 取得 APK（快取 / release / CI artifact / 本機編譯）
     python3 station.py deploy <分支>            # 取得 + 安裝 + 啟動 + 抓 log 與截圖
     python3 station.py install <apk檔或分支>
-    python3 station.py launch [套件名]
-    python3 station.py stop [套件名]
-    python3 station.py status                   # 連線、電量、前景 App、已裝版本
+    python3 station.py launch [link|solo|套件名]
+    python3 station.py stop [link|solo|套件名]
+    python3 station.py status                   # 連線、電量、前景 App、兩個 App 的版本
     python3 station.py shot [輸出.png]          # Kebbi 螢幕截圖
     python3 station.py record <秒> [輸出.mp4]   # Kebbi 螢幕錄影（最多 180 秒）
     python3 station.py cam [輸出.jpg]           # 電腦 webcam 拍 Kebbi 本體（看馬達動作）
+    python3 station.py camrec <秒> [--screen]   # webcam 錄影（AVI）＋每幀時間（電腦與 Kebbi 時鐘）
     python3 station.py watch <秒> [間隔秒]      # 定時同時拍螢幕 + webcam，存成一個資料夾
     python3 station.py logcat [秒] [--all]      # 抓 App 的 log（預設只看 App 的 pid）
     python3 station.py adb <任何 adb 參數...>   # 直接下 adb 指令
+
+有兩個 App，用 --app 選（預設 link）：
+    link  電腦連線版 com.taiwanet.kebbilink（kebbi.apk）
+    solo  機上獨立版 com.taiwanet.kebbisolo（kebbi-solo.apk），例如 deploy master --app=solo
+launch、stop、logcat 沒指定時用上次 deploy 的 App。
 
 輸出檔預設放在 kebbi_station/out/。
 """
@@ -37,7 +43,14 @@ from pathlib import Path
 REPO = "TAIWAN-ET/kebbi_repo"
 API = f"https://api.github.com/repos/{REPO}"
 DEFAULT_PKG = "com.taiwanet.kebbilink"
-APK_IN_ZIP = "app/build/outputs/apk/debug/app-debug.apk"
+# 兩個 App：套件名、release 上的檔名、gradle 編出來的位置
+APPS = {
+    "link": {"pkg": "com.taiwanet.kebbilink", "asset": "kebbi.apk",
+             "build": "app/build/outputs/apk/debug/app-debug.apk"},
+    "solo": {"pkg": "com.taiwanet.kebbisolo", "asset": "kebbi-solo.apk",
+             "build": "solo/app/build/outputs/apk/debug/solo-app-debug.apk"},
+}
+CI_BRANCH = re.compile(r"^(master|claude/build-apk-.*|claude/project-thread-.*)$")   # build-apk.yml 會發佈 release 的分支
 
 HERE = Path(__file__).resolve().parent
 CACHE = HERE / "cache"          # APK 快取：<分支>-<sha7>.apk
@@ -57,6 +70,36 @@ def stamp() -> str:
 
 def safe(branch: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", branch)
+
+
+def app_info(app: str) -> dict:
+    if app not in APPS:
+        raise SystemExit(f"--app 只能是 {'、'.join(APPS)}")
+    return APPS[app]
+
+
+def pkg_of(name: str | None) -> str:
+    """link / solo / 套件名 → 套件名；沒給就用上次 deploy 的 App。"""
+    if name in APPS:
+        return APPS[name]["pkg"]
+    if name:
+        return name
+    meta = CACHE / "last_deploy.json"
+    if meta.exists():
+        try:
+            return json.loads(meta.read_text()).get("pkg") or DEFAULT_PKG
+        except ValueError:
+            pass
+    return DEFAULT_PKG
+
+
+def release_tag(branch: str) -> str | None:
+    """build-apk.yml 的規則：master → kebbi-latest，其他會編的分支各自一個 kebbi-br-<名稱>。"""
+    if branch == "master":
+        return "kebbi-latest"
+    if CI_BRANCH.match(branch):
+        return "kebbi-br-" + re.sub(r"[^A-Za-z0-9._-]", "-", branch.removeprefix("claude/"))
+    return None
 
 
 # ---------- GitHub ----------
@@ -127,41 +170,58 @@ def latest_run(branch: str, sha: str | None = None) -> dict | None:
     return None
 
 
-def release_sha() -> tuple[str, str] | None:
-    """kebbi-latest release 的 commit 和 APK 網址（release 只保留最後一次 CI 編出來的那個）。"""
+def release_build(tag: str) -> tuple[dict, dict[str, str]] | None:
+    """release 的 build-info.txt（commit=、branch=、run=、built_at=）與各檔案的下載網址。
+    target_commitish 是 release 建立時的 commit，之後每次編譯只覆蓋檔案，所以要看 build-info.txt。"""
     try:
-        rel = gh("/releases/tags/kebbi-latest")
+        rel = gh(f"/releases/tags/{tag}")
     except urllib.error.HTTPError:
         return None
-    for a in rel.get("assets", []):
-        if a["name"] == "kebbi.apk":
-            # target_commitish 是 release 建立時的 commit，不一定是最新上傳 APK 的 commit，
-            # 所以改用最後成功的 CI run 判斷（見 get_apk）。
-            return rel["target_commitish"], a["browser_download_url"]
-    return None
+    assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+    info: dict = {}
+    if "build-info.txt" in assets:
+        req = urllib.request.Request(assets["build-info.txt"], headers={"User-Agent": "kebbi-station"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            text = r.read().decode("utf-8", "replace")
+        info = dict(line.strip().split("=", 1) for line in text.splitlines() if "=" in line)
+    return info, assets
 
 
 # ---------- 取得 APK ----------
 
-def get_apk(branch: str, source: str = "auto") -> Path:
+def cache_path(branch: str, sha: str, app: str) -> Path:
+    return CACHE / f"{safe(branch)}-{sha[:7]}{'' if app == 'link' else '-' + app}.apk"
+
+
+def get_apk(branch: str, source: str = "auto", app: str = "link") -> Path:
+    info = app_info(app)
     sha = head_sha(branch)
     short = sha[:7]
-    dest = CACHE / f"{safe(branch)}-{short}.apk"
-    log(f"分支 {branch} 最新 commit {short}")
+    dest = cache_path(branch, sha, app)
+    log(f"分支 {branch} 最新 commit {short}，App：{app}（{info['asset']}）")
     if dest.exists() and source in ("auto", "cache"):
         log(f"用快取：{dest}")
         return dest
 
     errors = []
     if source in ("auto", "release"):
-        # release 的 kebbi.apk = 全 repo 最後一次成功 CI 的結果；若那次就是這個 commit 就能直接用
+        # 每個會編的分支都有自己的 release（master 是 kebbi-latest），build-info.txt 寫著是哪個 commit 編的
+        tag = release_tag(branch)
         try:
-            runs = gh("/actions/runs?status=success&per_page=1")["workflow_runs"]
-            rel = release_sha()
-            if runs and rel and runs[0]["head_sha"] == sha:
-                log("最後一次 CI 就是這個 commit，下載 kebbi-latest release 的 APK")
-                return download(rel[1], dest)
-            errors.append("release 的 APK 不是這個 commit 編的")
+            rel = release_build(tag) if tag else None
+            if not tag:
+                errors.append("這個分支不會發佈 release（只有 master、claude/build-apk-*、claude/project-thread-*）")
+            elif not rel:
+                errors.append(f"還沒有 {tag} release（CI 還沒成功跑完過？）")
+            elif info["asset"] not in rel[1]:
+                errors.append(f"{tag} release 裡沒有 {info['asset']}")
+            elif not rel[0].get("commit"):
+                errors.append(f"{tag} release 沒有 build-info.txt，無法確認是哪個 commit 編的")
+            elif rel[0]["commit"] != sha:
+                errors.append(f"{tag} release 是 {rel[0]['commit'][:7]} 編的，不是最新的 {short}（CI 可能還在跑）")
+            else:
+                log(f"下載 {tag} release 的 {info['asset']}（{rel[0].get('built_at', '')} 編譯）")
+                return download(rel[1][info["asset"]], dest)
         except Exception as e:  # noqa: BLE001
             errors.append(f"release：{e}")
 
@@ -179,23 +239,28 @@ def get_apk(branch: str, source: str = "auto") -> Path:
             if arts:
                 log(f"下載 CI artifact（run {run['id']}）")
                 z = download(arts[0]["archive_download_url"], CACHE / f"{short}.zip", auth=True)
+                want = Path(info["build"]).name      # artifact 裡兩個 APK 都有
                 with zipfile.ZipFile(z) as zf:
-                    name = next(n for n in zf.namelist() if n.endswith(".apk"))
-                    dest.write_bytes(zf.read(name))
+                    name = next((n for n in zf.namelist() if Path(n).name == want), None)
+                    if name:
+                        dest.write_bytes(zf.read(name))
                 z.unlink()
-                return dest
-            errors.append("CI artifact 已過期")
+                if name:
+                    return dest
+                errors.append(f"CI artifact 裡沒有 {want}")
+            else:
+                errors.append("CI artifact 已過期")
 
     if source in ("auto", "local"):
         try:
-            return build_local(branch, sha, dest)
+            return build_local(branch, sha, dest, info["build"])
         except Exception as e:  # noqa: BLE001
             errors.append(f"本機編譯：{e}")
 
     raise SystemExit("取不到 APK：\n  - " + "\n  - ".join(errors))
 
 
-def build_local(branch: str, sha: str, dest: Path) -> Path:
+def build_local(branch: str, sha: str, dest: Path, built: str = APPS["link"]["build"]) -> Path:
     """下載該 commit 的原始碼 zip，用 gradlew 在本機編譯。第一次會下載 Gradle、SDK、相依套件（約 1–2 GB）。"""
     src = BUILDS / sha[:7]
     if not (src / "gradlew").exists():
@@ -223,7 +288,7 @@ def build_local(branch: str, sha: str, dest: Path) -> Path:
         tail = (src / "build.log").read_text(errors="replace").splitlines()[-25:]
         raise RuntimeError("gradle 失敗：\n" + "\n".join(tail))
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy(src / APK_IN_ZIP, dest)
+    shutil.copy(src / built, dest)
     log(f"編譯完成：{dest}")
     return dest
 
@@ -256,7 +321,8 @@ def apk_package(apk: Path) -> str:
             return m.group(1)
     except OSError:
         pass
-    return DEFAULT_PKG
+    # 沒有 aapt：照檔名猜（CI 的檔名是 kebbi.apk / kebbi-solo.apk、solo-app-debug.apk）
+    return APPS["solo" if "solo" in apk.name.lower() else "link"]["pkg"]
 
 
 def install(apk: Path) -> str:
@@ -298,7 +364,8 @@ def pid_of(pkg: str) -> str | None:
     return out.split()[0] if out else None
 
 
-def logcat(seconds: float = 0, pkg: str = DEFAULT_PKG, everything: bool = False) -> Path:
+def logcat(seconds: float = 0, pkg: str | None = None, everything: bool = False) -> Path:
+    pkg = pkg_of(pkg)
     need_device()
     if seconds:
         time.sleep(seconds)
@@ -360,6 +427,95 @@ def cam(dest: Path | None = None, device: str = "/dev/video0") -> Path:
     return dest
 
 
+def kebbi_clock() -> tuple[float, float] | None:
+    """(Kebbi 開機後毫秒數 − 這台電腦 time.monotonic() 毫秒數, 來回毫秒)。取來回最快的一次。
+
+    Kebbi App 的事件時間（SystemClock.elapsedRealtime）和 /proc/uptime 同一個時鐘，
+    所以電腦時間 + 這個差值 = App 事件的時間。/proc/uptime 只到 10 ms。"""
+    try:
+        if subprocess.run(["adb", "get-state"], capture_output=True, text=True).stdout.strip() != "device":
+            return None
+    except OSError:          # 沒裝 adb
+        return None
+    best = None
+    for _ in range(8):
+        a = time.monotonic() * 1000
+        out = adb("shell", "cat", "/proc/uptime", check=False)
+        b = time.monotonic() * 1000
+        try:
+            up = float(out.split()[0]) * 1000
+        except (IndexError, ValueError):
+            continue
+        if best is None or b - a < best[1]:
+            best = (up - (a + b) / 2, b - a)
+    return best
+
+
+def camrec(seconds: float, screen: bool = False, device: str = "/dev/video0") -> Path:
+    """webcam 錄影存成 AVI，每一幀的時間另存 frames.csv（電腦時鐘與 Kebbi 時鐘），拿來對 App 的事件時間。
+
+    screen=True 時同時用 screenrecord 錄 Kebbi 螢幕。screenrecord 的檔案沒有開機時間，
+    只記下開始錄的大概時間（誤差數百毫秒），要精確對時請看 webcam 拍到的螢幕。"""
+    sys.path[:0] = [str(HERE), str(HERE.parent / "kebbi_monitor")]
+    from avi import MjpegAvi  # noqa: PLC0415
+    from v4l2cam import V4L2Camera  # noqa: PLC0415
+    seconds = max(1.0, min(float(seconds), 600.0))
+    folder = OUT / f"camrec-{stamp()}"
+    folder.mkdir(parents=True)
+    clock = kebbi_clock()
+    if clock:
+        log(f"Kebbi 時鐘差 {clock[0]:.0f} ms（來回 {clock[1]:.0f} ms）")
+    else:
+        log("沒連到 Kebbi，frames.csv 只有電腦時間")
+    c = V4L2Camera(device, 640, 480, fps=30)
+    rec = None
+    remote = "/sdcard/kebbi_station_camrec.mp4"
+    info: dict = {"seconds": seconds, "device": device, "clockOffsetMs": clock and round(clock[0], 1),
+                  "clockRoundTripMs": clock and round(clock[1], 1)}
+    rows = []
+    kernel_times = 0
+    try:
+        c.read(timeout=15)            # C270 第一幀要等好幾秒
+        for _ in range(5):            # 讓自動曝光穩定
+            c.read()
+        if screen:
+            need_device()
+            info["screenStartPcMs"] = round(time.monotonic() * 1000, 1)
+            rec = subprocess.Popen(["adb", "shell", "screenrecord", "--time-limit", str(round(seconds) + 1), remote],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        log(f"錄 {seconds:g} 秒…")
+        with MjpegAvi(folder / "cam.avi", c.width, c.height) as avi:
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < seconds:
+                jpeg, t, kernel = c.read_timed()
+                avi.add(jpeg)
+                kernel_times += kernel
+                rows.append(t * 1000)
+            if len(rows) > 1:
+                avi.fps = (len(rows) - 1) / ((rows[-1] - rows[0]) / 1000)
+    finally:
+        c.close()
+    after = kebbi_clock() if clock else None
+    if after:
+        info["clockDriftMs"] = round(after[0] - clock[0], 1)
+    with open(folder / "frames.csv", "w") as f:
+        f.write("frame,pc_ms,kebbi_ms,from_start_ms\n")
+        for i, t in enumerate(rows):
+            k = f"{t + clock[0]:.1f}" if clock else ""
+            f.write(f"{i},{t:.1f},{k},{t - rows[0]:.1f}\n")
+    fps = (len(rows) - 1) / ((rows[-1] - rows[0]) / 1000) if len(rows) > 1 else 0
+    info.update(frames=len(rows), fps=round(fps, 1), driverTimestamps=kernel_times == len(rows),
+                firstFramePcMs=round(rows[0], 1) if rows else None)
+    if rec:
+        rec.wait(timeout=60)
+        adb("pull", remote, str(folder / "screen.mp4"), check=False)
+        adb("shell", "rm", remote, check=False)
+    (folder / "info.json").write_text(json.dumps(info, ensure_ascii=False, indent=1))
+    log(f"{len(rows)} 幀、平均 {fps:.1f} fps、"
+        f"{'時間來自驅動程式' if kernel_times == len(rows) else '部分時間是取到幀的當下（會晚一點）'}：{folder}")
+    return folder
+
+
 def watch(seconds: float, interval: float = 1.0) -> Path:
     """定時同時拍 Kebbi 螢幕和 webcam（看臉部表情 + 馬達動作），檔名帶毫秒時間方便對時。"""
     sys.path[:0] = [str(HERE), str(HERE.parent / "kebbi_monitor")]
@@ -403,14 +559,17 @@ def status() -> None:
     act = adb("shell", "dumpsys", "activity", "activities", check=False)
     m = re.search(r"(?:mResumedActivity|ResumedActivity).*?\{[^ ]+ [^ ]+ ([^ }]+)", act)
     log(f"前景畫面：{m.group(1) if m else '?'}")
-    pk = adb("shell", "dumpsys", "package", DEFAULT_PKG, check=False)
-    v = re.search(r"versionName=(\S+)", pk)
-    u = re.search(r"lastUpdateTime=([^\n]+)", pk)
-    if v:
-        log(f"{DEFAULT_PKG}：版本 {v.group(1)}，最後安裝 {u.group(1).strip() if u else '?'}，"
-            f"{'執行中 pid ' + pid_of(DEFAULT_PKG) if pid_of(DEFAULT_PKG) else '沒在執行'}")
-    else:
-        log(f"{DEFAULT_PKG} 還沒裝")
+    for app, info in APPS.items():
+        pkg = info["pkg"]
+        pk = adb("shell", "dumpsys", "package", pkg, check=False)
+        v = re.search(r"versionName=(\S+)", pk)
+        u = re.search(r"lastUpdateTime=([^\n]+)", pk)
+        if v:
+            pid = pid_of(pkg)
+            log(f"{app}（{pkg}）：版本 {v.group(1)}，最後安裝 {u.group(1).strip() if u else '?'}，"
+                f"{'執行中 pid ' + pid if pid else '沒在執行'}")
+        else:
+            log(f"{app}（{pkg}）還沒裝")
     meta = CACHE / "last_deploy.json"
     if meta.exists():
         log(f"上次 deploy：{meta.read_text().strip()}")
@@ -421,30 +580,36 @@ def list_branches() -> None:
         runs = gh("/actions/runs?per_page=100")["workflow_runs"]
     except Exception:  # noqa: BLE001
         runs = []
-    last_ok = next((r["head_sha"] for r in runs if r["conclusion"] == "success"), None)
     for b in branches():
         sha = b["commit"]["sha"]
-        run = next((r for r in runs if r["head_branch"] == b["name"] and r["head_sha"] == sha), None)
+        run = next((r for r in runs if r["head_branch"] == b["name"] and r["head_sha"] == sha
+                    and r["event"] == "push"), None)
         ci = f"CI {run['conclusion'] or run['status']}" if run else "沒有 CI"
         notes = []
-        if list(CACHE.glob(f"{safe(b['name'])}-{sha[:7]}.apk")):
+        if list(CACHE.glob(f"{safe(b['name'])}-{sha[:7]}*.apk")):
             notes.append("已快取")
-        if sha == last_ok:
-            notes.append("release 可直接下載")
+        tag = release_tag(b["name"])
+        # 推送成功的那次 CI 就會發佈到這個分支的 release
+        if tag and run and run["conclusion"] == "success":
+            notes.append(f"release {tag} 可直接下載")
         log(f"{b['name']:40s} {sha[:7]}  {ci:14s} {' '.join(notes)}")
 
 
-def deploy(branch_or_apk: str, source: str = "auto", wait: float = 8) -> None:
+def deploy(branch_or_apk: str, source: str = "auto", wait: float = 8, app: str = "link") -> None:
     p = Path(branch_or_apk)
-    apk = p if p.suffix == ".apk" and p.exists() else get_apk(branch_or_apk, source)
+    apk = p if p.suffix == ".apk" and p.exists() else get_apk(branch_or_apk, source, app)
     pkg = install(apk)
+    # 兩個 App 都會控制馬達與臉，同時開著會互搶，所以停掉另一個
+    for other in APPS.values():
+        if other["pkg"] != pkg and pid_of(other["pkg"]):
+            stop(other["pkg"])
     launch(pkg)
     log(f"等 {wait:g} 秒讓 App 起來…")
     time.sleep(wait)
     logcat(0, pkg)
     shot()
     (CACHE / "last_deploy.json").write_text(json.dumps(
-        {"target": branch_or_apk, "apk": apk.name, "time": time.strftime("%Y-%m-%d %H:%M:%S")},
+        {"target": branch_or_apk, "apk": apk.name, "pkg": pkg, "time": time.strftime("%Y-%m-%d %H:%M:%S")},
         ensure_ascii=False))
 
 
@@ -456,19 +621,21 @@ def main(argv: list[str]) -> None:
     opt = {a.split("=", 1)[0]: (a.split("=", 1) + [""])[1] for a in rest if a.startswith("--")}
     pos = [a for a in rest if not a.startswith("--")]
     src = opt.get("--source", "auto")
+    app = opt.get("--app") or "link"
+    app_info(app)
     if cmd == "branches":
         list_branches()
     elif cmd == "get":
-        print(get_apk(pos[0], src))
+        print(get_apk(pos[0], src, app))
     elif cmd == "deploy":
-        deploy(pos[0], src, float(opt.get("--wait") or 8))
+        deploy(pos[0], src, float(opt.get("--wait") or 8), app)
     elif cmd == "install":
         p = Path(pos[0])
-        install(p if p.exists() else get_apk(pos[0], src))
+        install(p if p.exists() else get_apk(pos[0], src, app))
     elif cmd == "launch":
-        launch(pos[0] if pos else DEFAULT_PKG)
+        launch(pkg_of(pos[0] if pos else opt.get("--app")))
     elif cmd == "stop":
-        stop(pos[0] if pos else DEFAULT_PKG)
+        stop(pkg_of(pos[0] if pos else opt.get("--app")))
     elif cmd == "status":
         status()
     elif cmd == "shot":
@@ -477,10 +644,12 @@ def main(argv: list[str]) -> None:
         record(int(pos[0]) if pos else 10, Path(pos[1]) if len(pos) > 1 else None)
     elif cmd == "cam":
         cam(Path(pos[0]) if pos else None)
+    elif cmd == "camrec":
+        camrec(float(pos[0]) if pos else 10, "--screen" in opt, opt.get("--device") or "/dev/video0")
     elif cmd == "watch":
         watch(float(pos[0]) if pos else 10, float(pos[1]) if len(pos) > 1 else 1.0)
     elif cmd == "logcat":
-        logcat(float(pos[0]) if pos else 0, opt.get("--pkg") or DEFAULT_PKG, "--all" in opt)
+        logcat(float(pos[0]) if pos else 0, opt.get("--pkg") or opt.get("--app"), "--all" in opt)
     elif cmd == "adb":
         sys.exit(subprocess.call(["adb", *rest]))
     else:

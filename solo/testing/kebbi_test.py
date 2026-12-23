@@ -8,6 +8,7 @@
   python kebbi_test.py camera --seconds 20 --expect happy     真人站在鏡頭前
   python kebbi_test.py nuwa --seconds 20 [--together]         女媧 Camera SDK 對照
   python kebbi_test.py faces [--names TTS_JoyA,TTS_AngerA]    確認臉部動畫名稱是否存在
+  python kebbi_test.py faces --webcam 0 --repeat 3            另外用 webcam 拍螢幕，量換臉延遲
   python kebbi_test.py bench                        各步驟耗時
   python kebbi_test.py suite suite.json             照清單全部跑，並檢查是否達標
 
@@ -25,10 +26,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import images
 import metrics
 import report
-from devices import Adb, DeviceError, Pc, now
+import webcam
+from devices import REPO, Adb, DeviceError, Pc, now
 
 DEFAULTS = {"seconds": 20, "expect": None, "recognition": False, "together": False, "names": None,
-            "dwell": 4.0, "gap": 1.0, "limits": {}}
+            "dwell": 4.0, "gap": 1.0, "webcam": None, "roi": None, "repeat": 1, "limits": {}}
+FACE_PLAY_S = 1.5 + 2.5 + 3.0       # FaceAnimationTest 每播一次：回預設臉、拍基準、播放
 NEEDS_INPUT = {"images", "video", "screen"}
 PC_CASES = NEEDS_INPUT
 
@@ -183,19 +186,25 @@ class Tester:
         return {"metrics": m, "details": {**d, "examples": examples}, "report": r}
 
     def faces(self, folder, o):
-        """看臉有沒有變：播放前拍兩張當基準（臉本來就會眨眼），播放中再拍，差異明顯大於基準才算有播。"""
+        """看臉有沒有變：播放前拍兩張當基準（臉本來就會眨眼），播放中再拍，差異明顯大於基準才算有播。
+
+        有 webcam 時另外量換臉延遲：webcam 對著 Kebbi 的螢幕一直拍，每一幀換成 Kebbi 的時間，
+        和 face_start 事件比，算出從送出指令到臉開始變、變到一半要多久。"""
         import cv2
         import numpy as np
-        shots = {}
+        shots, count = {}, {}
 
-        def shoot(e, kind, count, wait):
+        def shoot(e, kind, n, wait):
             time.sleep(wait)
-            for i in range(count):
+            key = (e["name"], e["api"])
+            if kind == "before":
+                count[key] = count.get(key, -1) + 1
+            for i in range(n):
                 png = self.device.screenshot()
-                (folder / f"{e['name']}_{e['api']}_{kind}{i}.png").write_bytes(png)
+                (folder / f"{e['name']}_{e['api']}_{count.get(key, 0)}_{kind}{i}.png").write_bytes(png)
                 small = cv2.resize(cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR), (160, 90),
                                    interpolation=cv2.INTER_AREA)
-                shots.setdefault((e["name"], e["api"]), {}).setdefault(kind, []).append(small.astype(float))
+                shots.setdefault(key, {}).setdefault(kind, []).append(small.astype(float))
 
         def each(events):
             for e in events:
@@ -204,8 +213,20 @@ class Tester:
                 elif e["type"] == "face_start":
                     shoot(e, "during", 2, 0.6)
 
-        run = self.start(folder, "faces", {"names": o["names"]} if o["names"] else {})
-        _, r = self.finish(run, 300, each)
+        names = o["names"].split(",") if o["names"] else None
+        repeat = max(1, int(o["repeat"]))
+        if repeat > 1:
+            names = (names or library_faces()) * repeat
+        cam = webcam.Webcam(o["webcam"], webcam.parse_roi(o["roi"])) if o["webcam"] is not None else None
+        try:
+            before = self.device.clock() if cam else 0
+            run = self.start(folder, "faces", {"names": ",".join(names)} if names else {})
+            plays = 2 * len(names or library_faces())
+            events, r = self.finish(run, 120 + 1.5 * FACE_PLAY_S * plays, each)
+            after = self.device.clock() if cam else 0
+        finally:
+            if cam:
+                cam.close()
         rows = []
         for (name, api), s in shots.items():
             if len(s.get("before", [])) < 2 or not s.get("during"):
@@ -214,10 +235,39 @@ class Tester:
             change = min(np.abs(d - b).mean() for d in s["during"] for b in s["before"])
             rows.append({"name": name, "api": api, "usual": round(usual, 1), "change": round(change, 1),
                          "visible": bool(change > max(2, 2 * usual))})
-        names = {x["name"] for x in rows}
+        names_seen = {x["name"] for x in rows}
         works = {x["name"] for x in rows if x["visible"]}
-        return {"metrics": {"animationsVisible": metrics.ratio(len(works), len(names))},
-                "details": {"animations": rows}, "report": r}
+        m = {"animationsVisible": metrics.ratio(len(works), len(names_seen))}
+        d = {"animations": rows}
+        if cam:
+            m_cam, d_cam = self.face_latency(folder, events, cam, (before + after) / 2, after - before)
+            m.update(m_cam)
+            d.update(d_cam)
+        return {"metrics": m, "details": d, "report": r}
+
+    def face_latency(self, folder, events, cam, offset, drift):
+        plays = []
+        for w in webcam.windows(events, offset):
+            row, pictures = webcam.measure(w, cam.frames)
+            plays.append(row)
+            if pictures and self.keep:      # webcam 可能拍到人，加 --keep 才存
+                import cv2
+                i = sum(p["name"] == w["name"] and p["api"] == w["api"] for p in plays) - 1
+                cv2.imwrite(str(folder / f"webcam_{w['name']}_{w['api']}_{i}.png"), cv2.hconcat(list(pictures)))
+        summary = webcam.summarize(plays)
+        half = [p["halfMs"] for p in plays if p.get("halfMs") is not None]
+        onset = [p["onsetMs"] for p in plays if p.get("onsetMs") is not None]
+        m = {"faceLatencyMs": webcam.med(half), "faceOnsetMs": webcam.med(onset),
+             "faceLatencyMsMax": max(half) if half else None, "webcamFps": cam.fps()}
+        for g in summary:
+            if g["halfMs"] is not None:
+                key = f"faceLatencyMs.{g['name']}"
+                values = [p["halfMs"] for p in plays if p["name"] == g["name"] and p.get("halfMs") is not None]
+                m[key] = webcam.med(values)
+        return m, {"latency": summary, "plays": plays,
+                   "webcam": {"frames": len(cam.frames), "size": cam.size, "roi": cam.roi,
+                              "driverTimestamps": cam.driver_times == len(cam.frames),
+                              "clockDriftMs": round(drift, 1)}}
 
     def forget(self, folder):
         """整理過的照片與影片只是中間檔，預設不留。"""
@@ -225,6 +275,12 @@ class Tester:
             for f in (folder / "in").iterdir():
                 f.unlink()
             (folder / "in").rmdir()
+
+
+def library_faces():
+    """動作庫裡的臉部動畫名稱（App 沒給 names 時播的就是這些）。"""
+    library = json.loads((REPO / "solo/library/dist/kebbi_motion_library.json").read_text(encoding="utf-8"))
+    return [v for v in library["faces"].values() if v]
 
 
 def check(values, limits):
@@ -263,6 +319,10 @@ def main():
     ap.add_argument("--together", action="store_true", help="nuwa：同時自己開鏡頭，看會不會衝突")
     ap.add_argument("--names", help="faces：逗號分隔的動畫名稱")
     ap.add_argument("--dwell", type=float, default=4.0, help="screen：每張顯示幾秒")
+    ap.add_argument("--webcam", nargs="?", const="0", help="faces：用這台電腦的 webcam 拍 Kebbi 螢幕量換臉延遲；"
+                    "可給編號或 /dev/video0，預設 0")
+    ap.add_argument("--roi", help="faces：webcam 畫面裡 Kebbi 螢幕的範圍 x,y,寬,高（640×480 的座標）")
+    ap.add_argument("--repeat", type=int, default=1, help="faces：每個動畫播幾輪，延遲取中位數")
     ap.add_argument("--pc", action="store_true", help="在這台電腦上跑，不用 Kebbi")
     ap.add_argument("--compare-pc", action="store_true", help="images、video：再用電腦跑一次，比較差多少")
     ap.add_argument("--movenet", help="電腦上用的 movenet_lightning_int8.tflite；要和 Kebbi 上用的模型一致才能比較")
@@ -283,7 +343,8 @@ def main():
             cases = [c for c in cases if c["case"] in PC_CASES]
             print("需要 Kebbi，略過：" + "、".join(skipped) if skipped else "", flush=True)
     else:
-        options = {k: getattr(a, k) for k in ("seconds", "expect", "recognition", "together", "names", "dwell", "input")}
+        options = {k: getattr(a, k) for k in ("seconds", "expect", "recognition", "together", "names", "dwell", "input",
+                                              "webcam", "roi", "repeat")}
         cases = [{"name": a.case, "case": a.case, **options}]
     out = Path(a.out) if a.out else Path(__file__).resolve().parent / "out" / time.strftime("%Y%m%d_%H%M%S")
     if out.exists() and any(out.iterdir()):

@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,9 +14,11 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import devices
 import images
 import kebbi_test
 import metrics
+import webcam
 from devices import Adb
 
 
@@ -83,9 +86,18 @@ class WithFakeAdb(unittest.TestCase):
         self.assertEqual(r["metrics"]["images"], 3)
         self.assertEqual(r["metrics"]["accuracy"], 0.667)
 
-    def test_faces_tells_missing_animations_apart(self):
-        r = self.tester.run("a", "faces", names="REAL,MISSING")
+    def test_faces_tells_missing_animations_apart_and_times_them(self):
+        cam = FakeWebcam(self.device / "face", delay=0.15)
+        with mock.patch.object(webcam, "Webcam", lambda source, roi, real=webcam.Webcam: real(capture=cam, roi=roi)):
+            r = self.tester.run("a", "faces", names="REAL,MISSING", webcam="0", repeat=2)
+        self.assertNotIn("error", r)
         self.assertEqual({x["name"]: x["visible"] for x in r["details"]["animations"]}, {"REAL": True, "MISSING": False})
+        groups = {x["name"]: x for x in r["details"]["latency"]}
+        self.assertEqual((groups["REAL"]["plays"], groups["REAL"]["visible"]), (2, 2))
+        self.assertEqual((groups["MISSING"]["visible"], groups["MISSING"]["halfMs"]), (0, None))
+        self.assertTrue(100 <= r["metrics"]["faceLatencyMs"] <= 230, r["metrics"])     # 假的臉 150 ms 後才看得到
+        self.assertEqual(r["metrics"]["faceLatencyMs.REAL"], r["metrics"]["faceLatencyMs"])
+        self.assertIn("換臉延遲", kebbi_test.report.markdown([r]))
 
     def test_failures_are_reported(self):
         failed = self.tester.run("a", "nuwa", seconds=1)
@@ -96,6 +108,75 @@ class WithFakeAdb(unittest.TestCase):
         self.assertIn("FATAL", (self.root / "out/b/crash.txt").read_text())
         text = kebbi_test.report.markdown([failed, crashed])
         self.assertEqual(text.count("失敗："), 4)
+
+
+class FakeWebcam:
+    """假的 cv2.VideoCapture：30 fps；臉的檔案寫成 REAL 之後 delay 秒，畫面才變亮。"""
+
+    def __init__(self, face, delay):
+        self.face, self.delay, self.taken = face, delay, 0
+
+    def grab(self):
+        time.sleep(1 / 30)
+        self.taken = devices.now()
+        return True
+
+    def get(self, prop):
+        return self.taken - 3          # 像驅動程式給的時間：比取到幀早一點
+
+    def retrieve(self):
+        shown = False
+        try:
+            shown = self.face.read_text() == "REAL" and time.time() - self.face.stat().st_mtime >= self.delay
+        except FileNotFoundError:
+            pass
+        image = np.full((120, 160, 3), 40, np.uint8)
+        if shown:
+            image[30:90, 40:120] = 220
+        image[0:4, 0:4] = np.random.randint(0, 255)      # 一點點平常就有的變化
+        return True, image
+
+    def release(self):
+        pass
+
+
+class Webcam(unittest.TestCase):
+    def frames(self, change_at, ramp=0, blink=None):
+        out = []
+        for t in range(0, 4000, 33):
+            img = np.full((60, 80), 40, np.uint8)
+            level = 0 if t < change_at else 1 if t >= change_at + ramp else (t - change_at) / ramp
+            img[10:50, 10:70] = 40 + round(180 * level)
+            if blink and blink[0] <= t < blink[1]:
+                img[5:9, 5:20] = 200
+            out.append((float(t), img))
+        return out
+
+    def test_latency_is_measured_from_face_start(self):
+        w = {"name": "A", "api": "x", "neutral": 0, "start": 2500, "end": 4000}
+        row, _ = webcam.measure(w, self.frames(2700, ramp=200, blink=(1000, 1100)))
+        self.assertTrue(row["visible"])
+        self.assertAlmostEqual(row["onsetMs"], 240, delta=35)     # 20% 的位置
+        self.assertAlmostEqual(row["halfMs"], 300, delta=35)      # 50% 的位置
+        self.assertGreater(row["noise"], 0)                       # 眨眼算在平常的變化裡
+
+    def test_no_change_is_not_visible(self):
+        w = {"name": "A", "api": "x", "neutral": 0, "start": 2500, "end": 4000}
+        row, _ = webcam.measure(w, self.frames(99999, blink=(3000, 3100)))
+        self.assertFalse(row["visible"])
+        self.assertNotIn("halfMs", row)
+
+    def test_windows_use_the_kebbi_clock(self):
+        events = [{"type": "face_neutral", "name": "A", "api": "x", "t": 10500},
+                  {"type": "face_start", "name": "A", "api": "x", "t": 13000},
+                  {"type": "face_complete", "name": "A", "api": "x", "t": 13500},
+                  {"type": "face_end", "name": "A", "api": "x", "t": 16000}]
+        self.assertEqual(webcam.windows(events, 10000), [{"name": "A", "api": "x", "neutral": 500, "start": 3000, "end": 6000}])
+
+    def test_roi(self):
+        self.assertEqual(webcam.parse_roi("1,2,30,40"), (1, 2, 30, 40))
+        with self.assertRaises(ValueError):
+            webcam.parse_roi("1,2,3")
 
 
 class Suite(unittest.TestCase):
