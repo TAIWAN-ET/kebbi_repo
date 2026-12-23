@@ -10,6 +10,7 @@
 | [docs/motion-library.md](docs/motion-library.md) | 動作庫格式、如何新增舞步 |
 | [docs/motion-library-contents.md](docs/motion-library-contents.md) | 29 支舞步與限位一覽（自動產生），圖在 [docs/moves.png](docs/moves.png) |
 | [docs/simulation.md](docs/simulation.md) | MuJoCo 驗證方法、結果與限制 |
+| [docs/move-recognition.md](docs/move-recognition.md) | 舞步辨識：為什麼舊版認不出來、子序列 DTW、分數表、門檻與待真人影片確認的數字 |
 | [docs/on-robot.md](docs/on-robot.md) | 安裝、操作、第一次上機的檢查順序 |
 | [docs/testing.md](docs/testing.md) | 從電腦測試鏡頭分析與表情辨識；女媧 SDK 能做什麼、不能做什麼 |
 
