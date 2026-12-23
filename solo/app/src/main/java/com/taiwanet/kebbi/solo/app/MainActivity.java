@@ -28,6 +28,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.taiwanet.kebbi.solo.BaseTimeline;
 import com.taiwanet.kebbi.solo.BeatTracker;
 import com.taiwanet.kebbi.solo.Choreographer;
 import com.taiwanet.kebbi.solo.DancePlanner;
@@ -74,6 +75,7 @@ public final class MainActivity extends Activity {
     private AtomicBoolean current = new AtomicBoolean(true);
     private Library lib;
     private KebbiDriver driver;
+    private BaseMode base;
     private SharedPreferences prefs;
     private TextView status;
     private SurfaceView video;
@@ -82,7 +84,7 @@ public final class MainActivity extends Activity {
     private MediaPlayer playing;
     private final Object playerLock = new Object();
     private Runnable afterPermission;
-    private Button rateButton, syncButton, cameraButton;
+    private Button rateButton, syncButton, cameraButton, baseRangeButton;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -102,6 +104,7 @@ public final class MainActivity extends Activity {
             throw new IllegalStateException("動作庫讀取失敗", e);
         }
         driver = new KebbiDriver(getApplicationContext(), lib);
+        base = new BaseMode(getApplicationContext(), prefs);
         say("選一個模式開始。影片和音樂可以先放到\n" + mediaFolder());
         handle(getIntent());
     }
@@ -115,6 +118,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         current.set(true);
+        base.halt();
+        worker.execute(base::release);
         worker.execute(driver::release);
         worker.shutdown();
         KeepAlive.stop(this);
@@ -157,6 +162,9 @@ public final class MainActivity extends Activity {
             case "stop":
                 stop();
                 break;
+            case "basetest":
+                baseTest();
+                break;
             default:
                 say("不認得的模式：" + mode);
         }
@@ -186,10 +194,11 @@ public final class MainActivity extends Activity {
             opt.useMoves = on("moves", true);
             opt.mirror = on("mirror", false);
             DancePlanner.Result r = new DancePlanner(lib).plan(poses.frames, poses.faces, opt);
+            BaseTimeline moves = base.forDance(poses.frames, r.timeline.durationMs, r.timeline.rate, opt.mirror);
             JSONObject report = new JSONObject().put("mode", "dance").put("source", key(uri))
                     .put("analysis", analyzer.stats == null ? "快取" : analyzer.stats)
                     .put("planMs", (System.nanoTime() - t0) / 1_000_000);
-            perform(r, uri, r.timeline.rate, report, cancel);
+            perform(r, moves, uri, r.timeline.rate, report, cancel);
         });
     }
 
@@ -208,15 +217,16 @@ public final class MainActivity extends Activity {
             Choreographer.Dance d = new Choreographer(lib, System.currentTimeMillis()).compose(beats);
             JSONObject report = new JSONObject().put("mode", "music").put("source", key(uri)).put("bpm", beats.bpm);
             DancePlanner.Result r = new DancePlanner(lib).fromTrack(d.track, d.actions, d.faces);
+            BaseTimeline moves = base.forMusic(beats, r.timeline.durationMs);
             report.put("prepareMs", (System.nanoTime() - t0) / 1_000_000);
-            perform(r, uri, 1f, report, cancel);
+            perform(r, moves, uri, 1f, report, cancel);
         });
     }
 
     private void showcase() {
         start("準備舞步展示", cancel -> {
             Choreographer.Dance d = Choreographer.showcase(lib, 110f);
-            perform(new DancePlanner(lib).fromTrack(d.track, d.actions, d.faces), null, 1f,
+            perform(new DancePlanner(lib).fromTrack(d.track, d.actions, d.faces), null, null, 1f,
                     new JSONObject().put("mode", "show"), cancel);
         });
     }
@@ -233,13 +243,15 @@ public final class MainActivity extends Activity {
             }
             driver.showFace(on("face", true));
             try (PoseEngine engine = openEngine(LIVE_THREADS)) {
-                JSONObject report = new LiveSession(lib, driver).run(this, engine, display, prefs.getInt("camera", 0),
+                JSONObject report = new LiveSession(lib, driver).withBase(base, base.beginLive(this::say))
+                        .run(this, engine, display, prefs.getInt("camera", 0),
                         cancel, (fps, pose, age, seen) -> say(String.format(Locale.US,
                                 "%s　每秒 %.1f 幀，姿態 %.0f ms，拍到畫面到下指令 %.0f ms",
                                 seen ? "看到你了" : "沒看到人，請站到鏡頭前", fps, pose, age)));
                 save(report.put("mode", "live"));
             } finally {
                 driver.showFace(false);
+                base.end();
             }
         });
     }
@@ -343,6 +355,22 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** 底盤實機量測（不受「底盤移動」設定影響，但一樣有安全限制）。 */
+    private void baseTest() {
+        start("底盤測試", cancel -> {
+            say("底盤測試：Kebbi 會左右轉最多 20°、前後走 10 cm，約 22 秒。周圍半徑 0.5 m 請淨空，摸頭可以立刻停");
+            Thread.sleep(3000);
+            if (cancel.get()) {
+                return;
+            }
+            JSONObject r = base.test(this, cancel, this::say);
+            String file = save(r);
+            JSONObject rec = r.optJSONObject("recommend");
+            say((r.has("error") ? "底盤測試失敗：" + r.getString("error") : "底盤測試完成")
+                    + (rec == null ? "" : "\n建議值：" + rec) + "\n報告：" + file);
+        });
+    }
+
     private void benchmark() {
         start("量測中", cancel -> {
             StringBuilder text = new StringBuilder("效能量測（機器人不會動）\n");
@@ -356,13 +384,18 @@ public final class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ 演出
 
-    /** 就位 → 影音與馬達同步播放 → 回休息姿勢。media 為 null 時只有動作。 */
-    private void perform(DancePlanner.Result r, Uri media, float rate, JSONObject report, AtomicBoolean cancel)
-            throws Exception {
+    /** 就位 → 影音與馬達（與底盤）同步播放 → 回休息姿勢。media 為 null 時只有動作；moves 為 null 時底盤不動。 */
+    private void perform(DancePlanner.Result r, BaseTimeline moves, Uri media, float rate, JSONObject report,
+                         AtomicBoolean cancel) throws Exception {
         Timeline t = r.timeline;
-        save("last_timeline.json", t.toJson());
+        JSONObject saved = new JSONObject(t.toJson());
+        if (moves != null) {
+            saved.put("base", moves.toJsonObject());
+        }
+        save("last_timeline.json", saved.toString());
         MediaPlayer player = media == null ? null : open(media);
         TimelinePlayer timeline = new TimelinePlayer(driver);
+        boolean wheels = base.begin(moves, this::say);
         try {
             say("就位");
             if (!moveTo(t.start, cancel)) {
@@ -379,7 +412,13 @@ public final class MainActivity extends Activity {
                 player.start();
                 clock = TimelinePlayer.mediaClock(player, rate);
             }
+            BasePlayer wheel = null;
+            if (wheels) {
+                clock = BasePlayer.shared(clock);
+                wheel = base.play(moves, clock, prefs.getInt("sync", 0), cancel);
+            }
             boolean done = timeline.run(t, clock, prefs.getInt("sync", 0), cancel);
+            base.finish(wheel, moves, done, cancel, report);
             report.put("finished", done).put("robot", driver.ready()).put("commands", t.cmds.size())
                     .put("rate", t.rate).put("syncMs", prefs.getInt("sync", 0))
                     .put("shapeDeg", r.shapeDeg).put("predictedErrorDeg", r.errorDeg)
@@ -392,6 +431,7 @@ public final class MainActivity extends Activity {
                 say("演出完成。報告：" + file);
             }
         } finally {
+            base.end();
             driver.showFace(false);
             synchronized (playerLock) {
                 playing = null;
@@ -473,6 +513,7 @@ public final class MainActivity extends Activity {
 
     private void stop() {
         current.set(true);      // 工作迴圈最慢 20 ms 內看到，並把馬達停在現在的角度
+        base.halt();            // 底盤不等工作迴圈，直接停
         say("停止中");
     }
 
@@ -480,6 +521,10 @@ public final class MainActivity extends Activity {
         start("回休息姿勢", cancel -> {
             if (moveTo(Library.restPose(), cancel)) {
                 say("已回到休息姿勢");
+                String wheels = base.home(cancel);
+                if (wheels != null) {
+                    say("已回到休息姿勢\n" + wheels);
+                }
             }
         });
     }
@@ -605,12 +650,15 @@ public final class MainActivity extends Activity {
         check(panel, "左右鏡像", "mirror", false);
         check(panel, "使用動作庫舞步", "moves", true);
         check(panel, "顯示 Kebbi 的臉", "face", true);
+        check(panel, "底盤移動（地面先淨空）", BaseMode.ON, false);
+        baseRangeButton = button(panel, "", () -> cycle(BaseMode.RANGE, 20, 10, 10, 30));
         rateButton = button(panel, "", () -> cycle("rate", 100, -10, 80, 100));
         syncButton = button(panel, "", () -> cycle("sync", 0, 20, -100, 200));
         cameraButton = button(panel, "", () -> cycle("camera", 0, 90, 0, 270));
         button(panel, "效能量測", this::benchmark);
         button(panel, "鏡頭與表情測試", () -> manualTest("camera", MANUAL_TEST_SECONDS));
         button(panel, "女媧相機測試", () -> manualTest("nuwa", NUWA_TEST_SECONDS));
+        button(panel, "底盤測試", this::baseTest);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
         root.addView(scroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1));
@@ -678,5 +726,6 @@ public final class MainActivity extends Activity {
         rateButton.setText(String.format(Locale.US, "播放速度 %d%%", prefs.getInt("rate", 100)));
         syncButton.setText(String.format(Locale.US, "動作提早 %d ms", prefs.getInt("sync", 0)));
         cameraButton.setText(String.format(Locale.US, "相機轉 %d 度", prefs.getInt("camera", 0)));
+        baseRangeButton.setText(BaseMode.rangeLabel(prefs));
     }
 }

@@ -5,7 +5,9 @@ import android.hardware.camera2.CameraAccessException;
 
 import com.taiwanet.kebbi.solo.FaceTrack;
 import com.taiwanet.kebbi.solo.Library;
+import com.taiwanet.kebbi.solo.LiveBase;
 import com.taiwanet.kebbi.solo.LivePlanner;
+import com.taiwanet.kebbi.solo.Motors;
 import com.taiwanet.kebbi.solo.PoseFrame;
 import com.taiwanet.kebbi.solo.Timeline;
 
@@ -28,9 +30,19 @@ final class LiveSession {
     private final Library lib;
     private final KebbiDriver driver;
 
+    private BaseMode base;
+    private LiveBase wheels;
+
     LiveSession(Library lib, KebbiDriver driver) {
         this.lib = lib;
         this.driver = driver;
+    }
+
+    /** 底盤轉向面對使用者、小範圍保持距離。wheels 為 null 時底盤不動。 */
+    LiveSession withBase(BaseMode base, LiveBase wheels) {
+        this.base = base;
+        this.wheels = wheels;
+        return this;
     }
 
     /** 執行到 cancel 為止。呼叫前機器人要在休息姿勢，且已有相機權限。 */
@@ -40,7 +52,8 @@ final class LiveSession {
         LivePlanner planner = new LivePlanner(lib);
         Samples pose = new Samples(), age = new Samples(), decide = new Samples(), total = new Samples();
         long start = System.nanoTime(), lastStatus = 0;
-        int frames = 0, seen = 0, commands = 0;
+        int frames = 0, seen = 0, commands = 0, wheelCommands = 0;
+        float headYaw = 0f;
         try (FaceWorker faces = new FaceWorker(context, (face, taken, ms) -> {
                  String f = switcher.next(VideoAnalyzer.sample(taken, face));
                  if (f != null) {
@@ -51,11 +64,13 @@ final class LiveSession {
             while (!cancel.get()) {
                 PoseFrame p;
                 double ageMs;
+                int width;
                 try (CameraSource.Shot shot = camera.next()) {
                     if (shot == null) {
                         continue;
                     }
                     ageMs = shot.ageMs;
+                    width = shot.frame.width;
                     long taken = Math.round((System.nanoTime() - start) / 1e6 - ageMs);
                     long t0 = System.nanoTime();
                     p = engine.detect(shot.frame, taken);
@@ -70,6 +85,14 @@ final class LiveSession {
                 decide.since(t1);
                 for (Timeline.Cmd c : cmds) {
                     driver.motor(c.motor, c.deg, c.speed);
+                    if (c.motor == Motors.HEAD_YAW) {
+                        headYaw = c.deg;
+                    }
+                }
+                if (wheels != null) {
+                    float[] w = wheels.next(p, width, now, headYaw);
+                    base.drive(w);
+                    wheelCommands += w == null ? 0 : 1;
                 }
                 double done = (System.nanoTime() - start) / 1e6 - p.tMs;
                 age.add(ageMs);
@@ -85,11 +108,16 @@ final class LiveSession {
             }
         } finally {
             driver.hold();
+            if (base != null) {
+                base.halt();
+            }
         }
         double seconds = (System.nanoTime() - start) / 1e9;
         return new JSONObject().put("engine", engine.name()).put("frames", frames).put("seen", seen)
                 .put("fps", Math.round(frames / seconds * 10) / 10.0).put("commands", commands)
                 .put("cameraAgeMs", age.json()).put("poseMs", pose.json()).put("decideMs", decide.json())
-                .put("captureToCommandMs", total.json());
+                .put("captureToCommandMs", total.json())
+                .put("base", wheels == null ? JSONObject.NULL : new JSONObject().put("commands", wheelCommands)
+                        .put("limited", wheels.guard().limited).put("tripped", wheels.guard().tripped()));
     }
 }

@@ -1,11 +1,15 @@
 package com.taiwanet.kebbi.solo.cli;
 
+import com.taiwanet.kebbi.solo.BasePlanner;
+import com.taiwanet.kebbi.solo.BaseSpec;
+import com.taiwanet.kebbi.solo.BaseTimeline;
 import com.taiwanet.kebbi.solo.BeatTracker;
 import com.taiwanet.kebbi.solo.Choreographer;
 import com.taiwanet.kebbi.solo.DancePlanner;
 import com.taiwanet.kebbi.solo.FaceTrack;
 import com.taiwanet.kebbi.solo.JointTrack;
 import com.taiwanet.kebbi.solo.Library;
+import com.taiwanet.kebbi.solo.LiveBase;
 import com.taiwanet.kebbi.solo.LivePlanner;
 import com.taiwanet.kebbi.solo.Motors;
 import com.taiwanet.kebbi.solo.PoseFile;
@@ -31,9 +35,9 @@ import java.util.Map;
  * 在電腦上跑「和 APK 完全相同的核心」，輸出給 MuJoCo 模擬用的 JSON。
  *
  * <pre>
- *   plan      library.json poses.json out.json [rate] [--no-moves]
- *   live      library.json poses.json out.json [延遲ms]
- *   music     library.json audio.wav  out.json [seed]
+ *   plan      library.json poses.json out.json [rate] [--no-moves] [--mirror] [--base]
+ *   live      library.json poses.json out.json [延遲ms] [--base]
+ *   music     library.json audio.wav  out.json [seed] [--base]
  *   showcase  library.json out.json [bpm]
  *   fk        library.json q.json out.json      （對照 MuJoCo 用）
  *   faces     library.json events.jsonl         （測試工具在電腦上跑時，補上表情分數與穩定後的表情）
@@ -43,12 +47,16 @@ public final class SoloCli {
 
     public static void main(String[] a) throws Exception {
         Library lib = Library.parse(read(a[1]));
+        boolean base = Arrays.asList(a).contains("--base");
+        a = Arrays.stream(a).filter(x -> !x.equals("--base")).toArray(String[]::new);
         switch (a[0]) {
             case "plan": {
                 DancePlanner.Options opt = new DancePlanner.Options();
                 for (int i = 4; i < a.length; i++) {
                     if (a[i].equals("--no-moves")) {
                         opt.useMoves = false;
+                    } else if (a[i].equals("--mirror")) {
+                        opt.mirror = true;
                     } else {
                         opt.rate = Float.parseFloat(a[i]);
                     }
@@ -56,11 +64,13 @@ public final class SoloCli {
                 PoseFile in = PoseFile.parse(withScores(read(a[2])));
                 long t0 = System.nanoTime();
                 DancePlanner.Result r = new DancePlanner(lib).plan(in.frames, in.faces, opt);
-                write(a[3], r, (System.nanoTime() - t0) / 1e6);
+                BaseTimeline wheels = base ? new BasePlanner(new BaseSpec())
+                        .fromDance(in.frames, r.timeline.durationMs, r.timeline.rate, opt.mirror) : null;
+                write(a[3], r, (System.nanoTime() - t0) / 1e6, wheels);
                 break;
             }
             case "live":
-                live(lib, PoseFile.parse(read(a[2])).frames, a[3], a.length > 4 ? Integer.parseInt(a[4]) : 80);
+                live(lib, read(a[2]), a[3], a.length > 4 ? Integer.parseInt(a[4]) : 80, base);
                 break;
             case "music": {
                 BeatTracker.Result m = beats(new File(a[2]));
@@ -68,7 +78,9 @@ public final class SoloCli {
                     throw new IllegalStateException("找不到穩定節拍");
                 }
                 System.out.printf(Locale.US, "bpm=%.1f beats=%d first=%d ms%n", m.bpm, m.beats.length, m.beats[0]);
-                show(lib, new Choreographer(lib, a.length > 4 ? Long.parseLong(a[4]) : 1).compose(m), a[3]);
+                Choreographer.Dance d = new Choreographer(lib, a.length > 4 ? Long.parseLong(a[4]) : 1).compose(m);
+                DancePlanner.Result r = new DancePlanner(lib).fromTrack(d.track, d.actions, d.faces);
+                write(a[3], r, 0, base ? new BasePlanner(new BaseSpec()).fromBeats(m, r.timeline.durationMs) : null);
                 break;
             }
             case "showcase":
@@ -129,11 +141,17 @@ public final class SoloCli {
     }
 
     private static void show(Library lib, Choreographer.Dance d, String out) throws Exception {
-        write(out, new DancePlanner(lib).fromTrack(d.track, d.actions, d.faces), 0);
+        write(out, new DancePlanner(lib).fromTrack(d.track, d.actions, d.faces), 0, null);
     }
 
-    private static void write(String path, DancePlanner.Result r, double planMs) throws Exception {
+    private static void write(String path, DancePlanner.Result r, double planMs, BaseTimeline wheels) throws Exception {
         JSONObject o = new JSONObject(r.timeline.toJson());
+        if (wheels != null) {
+            o.put("base", wheels.toJsonObject());
+            System.out.printf(Locale.US, "底盤：%d 個指令，最遠 %.2f m，最大偏 %.1f°，朝向誤差 %.1f°，被限速 %d 次，結束時離原點 %.3f m / %.1f°%n",
+                    wheels.cmds.size(), wheels.maxDistance, wheels.maxHeading, wheels.headingErrorDeg, wheels.limited,
+                    wheels.endDistance, wheels.endHeading);
+        }
         o.put("target", track(r.target));
         o.put("stats", new JSONObject().put("errorDeg", r.errorDeg).put("lagMs", r.lagMs).put("shapeDeg", r.shapeDeg)
                 .put("minClearanceMm", r.minClearanceMm).put("safetyFixes", r.safetyFixes)
@@ -157,20 +175,40 @@ public final class SoloCli {
         return new JSONObject().put("stepMs", t.stepMs).put("q", q);
     }
 
-    /** 模擬互動模式：每幀在「拍到之後 latency ms」才做決定。 */
-    private static void live(Library lib, List<PoseFrame> frames, String out, int latency) throws Exception {
+    /** 模擬互動模式：每幀在「拍到之後 latency ms」才做決定。--base 時底盤也一起決定（假設鏡頭水平視角 60°）。 */
+    private static void live(Library lib, String poses, String out, int latency, boolean base) throws Exception {
+        List<PoseFrame> frames = PoseFile.parse(poses).frames;
+        int width = new JSONObject(poses).optInt("width", 640);
         LivePlanner p = new LivePlanner(lib);
+        LiveBase wheels = base ? new LiveBase(new BaseSpec(), 60f, false) : null;
+        List<BaseTimeline.Cmd> wheelCmds = new ArrayList<>();
         List<Timeline.Cmd> cmds = new ArrayList<>();
         long[] cost = new long[frames.size()];
+        float headYaw = 0f;
         for (int i = 0; i < frames.size(); i++) {
-            long t0 = System.nanoTime();
-            cmds.addAll(p.next(frames.get(i), frames.get(i).tMs + latency));
+            long t0 = System.nanoTime(), now = frames.get(i).tMs + latency;
+            List<Timeline.Cmd> c = p.next(frames.get(i), now);
+            cmds.addAll(c);
+            for (Timeline.Cmd x : c) {
+                headYaw = x.motor == Motors.HEAD_YAW ? x.deg : headYaw;
+            }
+            float[] w = wheels == null ? null : wheels.next(frames.get(i), width, now, headYaw);
+            if (w != null) {
+                wheelCmds.add(new BaseTimeline.Cmd((int) now, w[0], w[1]));
+            }
             cost[i] = System.nanoTime() - t0;
         }
         Arrays.sort(cost);
         Timeline t = new Timeline((int) frames.get(frames.size() - 1).tMs + 1000, 1f, Library.restPose(), cmds,
                 new ArrayList<Timeline.Face>(), new ArrayList<Timeline.Action>());
-        Files.write(new File(out).toPath(), t.toJson().getBytes(StandardCharsets.UTF_8));
+        JSONObject o = new JSONObject(t.toJson());
+        if (wheels != null) {
+            wheelCmds.add(new BaseTimeline.Cmd(t.durationMs, 0f, 0f));
+            BaseTimeline b = BasePlanner.replay(new BaseSpec(), t.durationMs, wheelCmds);
+            o.put("base", b.toJsonObject());
+            System.out.printf(Locale.US, "底盤：%d 個指令，最遠 %.2f m，最大偏 %.1f°%n", wheelCmds.size(), b.maxDistance, b.maxHeading);
+        }
+        Files.write(new File(out).toPath(), o.toString().getBytes(StandardCharsets.UTF_8));
         System.out.printf(Locale.US, "%s: frames=%d cmds=%d decide median=%.2f ms p95=%.2f ms%n", out, frames.size(),
                 cmds.size(), cost[cost.length / 2] / 1e6, cost[cost.length * 95 / 100] / 1e6);
     }
