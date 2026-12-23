@@ -56,11 +56,15 @@ public final class DancePlanner {
                 obs.set(i, obs.get(i).mirrored());
             }
         }
-        List<Timeline.Action> actions = opt.useMoves
-                ? new MoveRecognizer(lib).find(obs) : new ArrayList<Timeline.Action>();
+        List<MoveRecognizer.Hit> hits = opt.useMoves
+                ? new MoveRecognizer(lib).findHits(obs) : new ArrayList<MoveRecognizer.Hit>();
+        List<Timeline.Action> actions = new ArrayList<>();
+        for (MoveRecognizer.Hit h : hits) {
+            actions.add(h.action);
+        }
         List<Timeline.Face> faceEvents = FaceTrack.events(faces);
 
-        Result r = finish(stretch(compose(obs, actions, opt.rate), opt.rate), opt.rate, actions, faceEvents);
+        Result r = finish(stretch(compose(obs, hits, opt.rate), opt.rate), opt.rate, actions, faceEvents);
         r.shapeDeg = shapeError(obs, r, opt.rate);
         int seen = 0;
         for (Observation o : obs) {
@@ -93,7 +97,7 @@ public final class DancePlanner {
     }
 
     /** 影片姿態重新取樣成等間隔 100 ms，再轉成觀察。 */
-    private static List<Observation> observe(List<PoseFrame> frames) {
+    public static List<Observation> observe(List<PoseFrame> frames) {
         if (frames.size() < 2) {
             throw new IllegalArgumentException("影片太短，至少要 2 幀");
         }
@@ -144,7 +148,7 @@ public final class DancePlanner {
     }
 
     /** 配對結果 + 辨識到的舞步 → 影片時間軸上的目標軌跡。 */
-    private JointTrack compose(List<Observation> obs, List<Timeline.Action> actions, float rate) {
+    private JointTrack compose(List<Observation> obs, List<MoveRecognizer.Hit> hits, float rate) {
         int n = obs.size();
         JointTrack track = new JointTrack(STEP_MS, n);
         for (int side = 0; side < 2; side++) {
@@ -182,11 +186,12 @@ public final class DancePlanner {
         fill(track, Motors.HEAD_YAW, head);
 
         float[] q = new float[Motors.COUNT + 1];
-        for (Timeline.Action a : actions) {
+        for (MoveRecognizer.Hit h : hits) {
+            Timeline.Action a = h.action;
             Library.Move move = lib.move(a.moveId);
             for (int i = a.fromMs / STEP_MS; i <= a.toMs / STEP_MS && i < n; i++) {
                 float t = i * STEP_MS;
-                move.sample(move.beats * (t - a.fromMs) / (a.toMs - a.fromMs), q);
+                move.sample(h.beat[i - a.fromMs / STEP_MS], q);     // 照 DTW 對出的拍子，跟著人忽快忽慢
                 // 頭尾 200 ms 和配對結果交叉淡入淡出；頭部仍跟影片
                 float w = Math.min(1f, Math.min(t - a.fromMs + STEP_MS, a.toMs - t + STEP_MS) / 300f);
                 for (int m = 3; m <= Motors.COUNT; m++) {
