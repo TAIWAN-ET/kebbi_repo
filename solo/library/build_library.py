@@ -4,7 +4,7 @@
     python solo/library/build_library.py --no-image # 不畫圖（沒有 OpenGL 時）
 
 內容：
-  motors      10 顆馬達的限位、起動延遲、「指令速度 → 實際轉速」實測表（pc/sim/motor_response.json）
+  motors      10 顆馬達的限位、起動延遲、「指令速度 → 實際轉速」、趨近時間常數（fit_motors.py 由實測擬合的 data/motor_model.json）
   kinematics  手臂與頭的關節位置／轉軸（由官方 3D 模型取出），App 用它做正向運動學
   sdf         底座、頭的距離場（1 cm 格），App 用它在送指令前檢查會不會撞到
   armPoses    手臂姿勢庫：限位內的格點，逐一用 MuJoCo 檢查左右手都不碰撞後才留下
@@ -40,18 +40,18 @@ SDF_CELL = 0.01
 
 
 def motors() -> list[dict]:
-    raw = json.loads((REPO / "pc/sim/motor_response.json").read_text(encoding="utf-8"))["motors"]
+    raw = json.loads((HERE / "data/motor_model.json").read_text(encoding="utf-8"))["motors"]
     limits = dict(HEAD_LIMITS)
     for ids in ARM.values():
         limits.update(dict(zip(ids, ARM_LIMITS)))
     out = []
     for m in range(1, 11):
         r = raw[str(m)]
-        table = r["speedTable"]
+        table = r["speed"]
         top = max(a for _, a in table)
         max_cmd = next(c for c, a in table if a >= top - 0.5)      # 再快也不會變快的那一格就停
         out.append({"id": m, "name": NAMES[m], "min": limits[m][0], "max": limits[m][1],
-                    "delayMs": r["delayMs"], "movingDelayMs": MOVING_DELAY_MS,
+                    "delayMs": r["delayMs"], "movingDelayMs": MOVING_DELAY_MS, "tauMs": r["tauMs"],
                     "minCmd": 35 if r["stallBelow"] else 10, "maxCmd": max_cmd, "speed": table})
     return out
 

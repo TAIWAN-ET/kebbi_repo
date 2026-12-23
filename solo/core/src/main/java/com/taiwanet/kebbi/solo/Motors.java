@@ -1,7 +1,9 @@
 package com.taiwanet.kebbi.solo;
 
 /**
- * 10 顆馬達的實測反應模型：限位、起動延遲、「指令速度 → 實際轉速」。
+ * 10 顆馬達的實測反應模型：限位、起動延遲、「指令速度 → 實際轉速」、最後的趨近時間常數。
+ *
+ * <p>數值由 solo/library/fit_motors.py 從實機量測擬合，模型說明見該檔開頭。
  *
  * <p>整個 solo 專案的角度都放在長度 11 的陣列，索引 = 馬達編號 1~10（和 ctlMotor 相同），索引 0 不用。
  */
@@ -20,11 +22,13 @@ public final class Motors {
         public final String name;
         public final float min, max, minCmd, maxCmd;
         public final int delayMs, movingDelayMs;
+        /** 離目標剩「轉速 × tauMs」以內時改成指數趨近（實測最後幾度會慢慢靠上去）；0 = 等速到底。 */
+        public final int tauMs;
         /** 每列 {指令 °/s, 實際 °/s}，遞增。 */
         private final float[][] table;
 
         public Spec(String name, float min, float max, float minCmd, float maxCmd,
-                    int delayMs, int movingDelayMs, float[][] table) {
+                    int delayMs, int movingDelayMs, int tauMs, float[][] table) {
             this.name = name;
             this.min = min;
             this.max = max;
@@ -32,6 +36,7 @@ public final class Motors {
             this.maxCmd = maxCmd;
             this.delayMs = delayMs;
             this.movingDelayMs = movingDelayMs;
+            this.tauMs = tauMs;
             this.table = table;
         }
 

@@ -32,7 +32,10 @@ import java.util.Map;
  *
  * <pre>
  *   plan      library.json poses.json out.json [rate] [--no-moves]
- *   live      library.json poses.json out.json [延遲ms]
+ *   live      library.json poses.json out.json [--camera ms] [--infer ms] [--fixed ms] [--legacy]
+ *                                          [--cap °/s] [--keepalive ms] [--fixed-lead s] [--keypoint-smoothing]
+ *                                          [--alpha a] [--beta b] [--deadband °]
+ *             （模擬互動模式並拆解延遲，見 LiveSim；--fixed 是舊的「每幀拍到後固定 ms 決定」）
  *   music     library.json audio.wav  out.json [seed]
  *   showcase  library.json out.json [bpm]
  *   fk        library.json q.json out.json      （對照 MuJoCo 用）
@@ -60,7 +63,7 @@ public final class SoloCli {
                 break;
             }
             case "live":
-                live(lib, PoseFile.parse(read(a[2])).frames, a[3], a.length > 4 ? Integer.parseInt(a[4]) : 80);
+                live(lib, PoseFile.parse(read(a[2])).frames, a[3], Arrays.copyOfRange(a, 4, a.length));
                 break;
             case "music": {
                 BeatTracker.Result m = beats(new File(a[2]));
@@ -157,22 +160,32 @@ public final class SoloCli {
         return new JSONObject().put("stepMs", t.stepMs).put("q", q);
     }
 
-    /** 模擬互動模式：每幀在「拍到之後 latency ms」才做決定。 */
-    private static void live(Library lib, List<PoseFrame> frames, String out, int latency) throws Exception {
-        LivePlanner p = new LivePlanner(lib);
-        List<Timeline.Cmd> cmds = new ArrayList<>();
-        long[] cost = new long[frames.size()];
-        for (int i = 0; i < frames.size(); i++) {
-            long t0 = System.nanoTime();
-            cmds.addAll(p.next(frames.get(i), frames.get(i).tMs + latency));
-            cost[i] = System.nanoTime() - t0;
+    /** 模擬互動模式：輸出演出檔（含「人真正的動作」target 與延遲拆解 stats），並印出結果。 */
+    private static void live(Library lib, List<PoseFrame> frames, String out, String[] args) throws Exception {
+        LiveSim.Pipeline pipe = new LiveSim.Pipeline();
+        LivePlanner.Options opt = new LivePlanner.Options();
+        for (int i = 0; i < args.length; i++) {
+            switch (args[i]) {
+                case "--camera": pipe.cameraMs = Integer.parseInt(args[++i]); break;
+                case "--infer": pipe.inferMs = Integer.parseInt(args[++i]); break;
+                case "--fixed": pipe.fixedMs = Integer.parseInt(args[++i]); break;
+                case "--legacy": opt = LivePlanner.Options.legacy(); break;
+                case "--cap": opt.speedCap = Float.parseFloat(args[++i]); break;
+                case "--keepalive": opt.keepAliveMs = Integer.parseInt(args[++i]); break;
+                case "--fixed-lead": opt.motorLead = false; opt.fixedAheadS = Float.parseFloat(args[++i]); break;
+                case "--keypoint-smoothing": opt.keypointSmoothing = true; break;
+                case "--alpha": opt.alpha = Float.parseFloat(args[++i]); break;
+                case "--beta": opt.beta = Float.parseFloat(args[++i]); break;
+                case "--deadband": opt.deadbandDeg = Float.parseFloat(args[++i]); break;
+                default: throw new IllegalArgumentException(args[i]);
+            }
         }
-        Arrays.sort(cost);
-        Timeline t = new Timeline((int) frames.get(frames.size() - 1).tMs + 1000, 1f, Library.restPose(), cmds,
-                new ArrayList<Timeline.Face>(), new ArrayList<Timeline.Action>());
-        Files.write(new File(out).toPath(), t.toJson().getBytes(StandardCharsets.UTF_8));
-        System.out.printf(Locale.US, "%s: frames=%d cmds=%d decide median=%.2f ms p95=%.2f ms%n", out, frames.size(),
-                cmds.size(), cost[cost.length / 2] / 1e6, cost[cost.length * 95 / 100] / 1e6);
+        long t0 = System.nanoTime();
+        LiveSim.Result r = new LiveSim(lib).run(frames, pipe, opt);
+        JSONObject o = new JSONObject(r.timeline.toJson());
+        o.put("target", LiveSim.track(r.reference)).put("stats", r.stats);
+        Files.write(new File(out).toPath(), o.toString().getBytes(StandardCharsets.UTF_8));
+        System.out.printf(Locale.US, "%s（%.1f s 模擬）%n  %s%n", out, (System.nanoTime() - t0) / 1e9, LiveSim.describe(r.stats));
     }
 
     /** 每列 10 個馬達角度 → 間隙與左右手的手肘、手端位置。 */

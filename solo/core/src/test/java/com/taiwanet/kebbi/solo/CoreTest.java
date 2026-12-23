@@ -87,7 +87,7 @@ public class CoreTest {
                     TestData.dance(lib, id, 140, 4, 2f), NO_FACE, new DancePlanner.Options());
             assertTrue(id + " 間隙 " + r.minClearanceMm, r.minClearanceMm >= 0f);
             assertTrue(id + " 落後 " + r.lagMs, Math.abs(r.lagMs) <= 60);
-            int last = 0;
+            int last = -Timeline.LEAD_MS;      // 開頭的指令可以比 0 早送
             for (Timeline.Cmd c : r.timeline.cmds) {
                 Motors.Spec s = lib.motors.get(c.motor);
                 assertTrue(c.deg >= s.min && c.deg <= s.max);
@@ -220,6 +220,48 @@ public class CoreTest {
         for (Timeline.Cmd c : all) {
             assertTrue(c.speed <= LivePlanner.SPEED_CAP);
         }
+    }
+
+    @Test
+    public void motorModelApproachesTargetSlowlyAtTheEnd() throws Exception {
+        Motors.Spec m = TestData.library().motors.get(6);
+        // 從 0 轉到 -60：起動延遲後等速，最後幾度指數趨近，要比等速模型晚到
+        java.util.List<Timeline.Cmd> one = new ArrayList<>();
+        one.add(new Timeline.Cmd(0, 6, -60f, 200f));
+        float[] a = MotorSim.run(m, 0f, one, 10, 200);
+        assertEquals(0f, a[m.delayMs / 10 - 1], 0.01f);
+        int t90 = 0, t99 = 0;
+        while (a[t90] > -54f) {
+            t90++;
+        }
+        while (a[t99] > -59.4f) {
+            t99++;
+        }
+        float cruise = 60f / m.actual(200f) * 1000f;
+        assertEquals("90% 在 " + t90 * 10 + " ms", m.delayMs + cruise, t90 * 10, 60f);
+        assertTrue("99% 在 " + t99 * 10 + " ms", t99 * 10 > m.delayMs + cruise + 150);
+        // 指令可以早於 0：時間 0 時已經在動了
+        one.set(0, new Timeline.Cmd(-Timeline.LEAD_MS, 6, -60f, 200f));
+        float[] early = MotorSim.run(m, 0f, one, 10, 10);
+        assertTrue("時間 0 時 " + early[0], early[0] < -5f);
+    }
+
+    @Test
+    public void liveModeKeepsResendingWhilePersonIsThere() throws Exception {
+        Library lib = TestData.library();
+        float[] up = Library.restPose();
+        Motors.setArm(up, Motors.LEFT, new float[]{0, -90, 60, -60});
+        int[] counts = new int[2];
+        for (int k = 0; k < 2; k++) {
+            LivePlanner.Options opt = new LivePlanner.Options();
+            opt.keepAliveMs = k == 0 ? 0 : 300;
+            LivePlanner live = new LivePlanner(lib, opt);
+            for (int t = 0; t < 3000; t += 50) {
+                counts[k] += live.next(TestData.person(lib, up, t, 1f, new Random(t)), t + 70).size();
+            }
+        }
+        // 站著不動時：重送的指令比較多（關鍵點雜訊本身也會觸發一些指令）
+        assertTrue(counts[0] + " / " + counts[1], counts[1] > counts[0] + 20);
     }
 
     @Test

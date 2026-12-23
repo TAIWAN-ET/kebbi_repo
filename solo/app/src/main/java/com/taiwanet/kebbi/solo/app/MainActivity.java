@@ -371,13 +371,13 @@ public final class MainActivity extends Activity {
             driver.showFace(on("face", true) && !t.faces.isEmpty());
             say(String.format(Locale.US, "演出中：%.0f 秒，%d 個指令，%d 段舞步%s", t.durationMs / 1000f, t.cmds.size(),
                     t.actions.size(), driver.ready() ? "" : "\n沒有連到 Kebbi，馬達不會動"));
-            TimelinePlayer.Clock clock = TimelinePlayer.systemClock();
+            // 影片開始前先送開頭的指令（t.firstMs() < 0），倒數到 0 才開始播
+            TimelinePlayer.Clock clock = TimelinePlayer.systemClock(t.firstMs());
             if (player != null) {
                 if (rate != 1f) {
                     player.setPlaybackParams(new PlaybackParams().setSpeed(rate));
                 }
-                player.start();
-                clock = TimelinePlayer.mediaClock(player, rate);
+                clock = TimelinePlayer.startAfter(-t.firstMs(), player::start, TimelinePlayer.mediaClock(player, rate));
             }
             boolean done = timeline.run(t, clock, prefs.getInt("sync", 0), cancel);
             report.put("finished", done).put("robot", driver.ready()).put("commands", t.cmds.size())
@@ -405,8 +405,8 @@ public final class MainActivity extends Activity {
     /** 從現在的姿勢慢慢轉過去，路上不會撞到自己。 */
     private boolean moveTo(float[] pose, AtomicBoolean cancel) throws InterruptedException {
         driver.awaitReady();
-        return new TimelinePlayer(driver).run(new DancePlanner(lib).transition(driver.present(), pose),
-                TimelinePlayer.systemClock(), 0, cancel);
+        Timeline t = new DancePlanner(lib).transition(driver.present(), pose);
+        return new TimelinePlayer(driver).run(t, TimelinePlayer.systemClock(t.firstMs()), 0, cancel);
     }
 
     private MediaPlayer open(Uri uri) throws IOException, InterruptedException {
