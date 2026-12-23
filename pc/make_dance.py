@@ -49,6 +49,10 @@ SHARED_SOURCES = [
     "robot/KebbiFaceMap.java",
     "net/*.java",
 ]
+# 獨立版核心裡電腦連線版也要用的純 Java 類別（表情規則與換臉參數只有這一份）
+SOLO_SHARED_SOURCES = [
+    PC_DIR.parent / "solo" / "core" / "src" / "main" / "java" / "com" / "taiwanet" / "kebbi" / "solo" / "FaceRules.java",
+]
 
 
 def find_jdk_tool(name: str) -> str:
@@ -75,6 +79,7 @@ def compile_java() -> None:
     sources: list[Path] = []
     for pattern in SHARED_SOURCES:
         sources += sorted(APP_SRC.glob(pattern))
+    sources += SOLO_SHARED_SOURCES
     sources += sorted((PC_DIR / "java").rglob("*.java"))
     sources += sorted((PC_DIR / "stubs").rglob("*.java"))
 

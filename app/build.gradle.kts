@@ -50,6 +50,8 @@ android {
 
 dependencies {
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar", "*.aar"))))
+    // 表情規則與換臉參數和獨立版共用同一份（com.taiwanet.kebbi.solo.FaceRules）
+    implementation(project(":solo-core"))
 
     implementation(libs.activity.ktx)
     implementation(libs.appcompat)

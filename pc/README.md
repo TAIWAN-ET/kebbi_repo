@@ -141,19 +141,20 @@ python run.py --version v0_face --video ../../video_push/clip.mp4 --gallery gall
 `face_landmarker.task`（約 3.7 MB）到 `pc/models/`。舞蹈影片的臉通常很小，所以先用姿態的臉部點框出頭部、
 放大後再偵測，框不到才用整張畫面。
 
-判斷規則在 `app/.../analysis/FaceExpressionAnalyzer.java`，表情只分 5 種：
-NEUTRAL、HAPPY、SURPRISED、ANGRY、SAD。用 1163 張有標註的網路人臉照片量過：整體 47%（隨機猜 20%），
-HAPPY / SURPRISED 的精確度 0.6~0.7，ANGRY / SAD 約 0.4，拿不準時判成 NEUTRAL（不換臉）。
+判斷規則和下面的換臉參數只有一份，在 `solo/core/.../FaceRules.java`（獨立版也用同一份），表情只分 5 種：
+NEUTRAL、HAPPY、SURPRISED、ANGRY、SAD。判斷是用公開資料集（CREMA-D、RAVDESS）訓練的線性模型，
+沒看過的演員上 5 類 balanced accuracy 0.52（FER+ 0.44），拿不準時判成 NEUTRAL（不換臉）。
+量法與完整數字見 [docs/face/accuracy.md](../docs/face/accuracy.md)，重訓用 `face_fit.py`。
 
-換臉時間（`app/.../robot/FaceScriptBuilder.java`、參數在 `KebbiFaceMap.java`）：
+換臉時間（`app/.../robot/FaceScriptBuilder.java`，參數在 `FaceRules.java`，`KebbiFaceMap.java` 只是轉述）：
 
 | 規則 | 參數 | 原因 |
 |---|---|---|
-| 新表情要連續出現才算 | `MIN_STABLE_MS` 600 | 過濾眨眼、說話嘴形、偵測雜訊 |
-| 換臉後至少停留 | `MIN_HOLD_MS` 1200 | Kebbi 的臉是一段動畫，換太快只會一直閃 |
+| 新表情要連續出現才算 | `STABLE_MS` 500 | 過濾眨眼、說話嘴形、偵測雜訊 |
+| 換臉後至少停留 | `HOLD_MS` 1200 | Kebbi 的臉是一段動畫，換太快只會一直閃 |
 | 換臉時間＝表情**開始**出現的那一幀 | | 離線分析知道未來，不用等確認穩定才換 |
-| 再提早送出 | `FACE_LEAD_MS` 200 | 機器人端的臉部服務 + 動畫過渡延遲（腳本整份先傳到機器人，Wi-Fi 延遲不影響對齊） |
-| 看不到臉太久回預設臉 | `FACE_LOST_RESET_MS` 3000 | 轉身、遮擋時不要一直卡在某個表情 |
+| 再提早送出 | `LEAD_MS` 200 | 機器人端的臉部服務 + 動畫過渡延遲（腳本整份先傳到機器人，Wi-Fi 延遲不影響對齊） |
+| 看不到臉太久回預設臉 | `LOST_MS` 3000 | 轉身、遮擋時不要一直卡在某個表情 |
 
 表情 → Kebbi 臉的名稱也在 `KebbiFaceMap.java`。**名稱還沒在實機上確認**（SDK 文件沒有臉部動畫清單），
 改完重跑 `make_dance.py ... --skip-extract` 就好，不用重裝 APK。
