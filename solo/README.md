@@ -33,7 +33,8 @@ solo/
 ./gradlew :solo-app:assembleDebug    # solo/app/build/outputs/apk/debug/solo-app-debug.apk
 ```
 
-推上 `claude/project-thread-*` 分支時 GitHub Actions 會自動編譯，並放到 `kebbi-latest` 這個 release，檔名 `kebbi-solo.apk`。
+推上 master 時 GitHub Actions 會自動編譯，放到 `kebbi-latest` 這個 release，檔名 `kebbi-solo.apk`（電腦連線版是 `kebbi.apk`）。
+推上 `claude/project-thread-*` 或 `claude/build-apk-*` 分支時，放到該分支自己的 release `kebbi-br-<分支名去掉 claude/>`，例如 `claude/project-thread-k5igva` → `kebbi-br-project-thread-k5igva`。每個 release 都附 `build-info.txt`，寫明是哪個 commit 編的。開到 master 的 pull request 只編譯與測試，不發佈。
 
 ## 不接機器人，先在電腦上看結果
 
