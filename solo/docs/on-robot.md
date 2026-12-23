@@ -40,14 +40,15 @@ App 本身不連網路，沒有 Wi-Fi 也能用；MediaPipe 套件內含 Google 
 | 效能量測 | 量各步驟耗時，機器人不會動 |
 | 鏡頭與表情測試 | 顯示鏡頭畫面、骨架與五種表情分數，最長 5 分鐘，機器人不會動 |
 | 女媧相機測試 | 用女媧 Camera SDK 跑 20 秒，看它回傳什麼 |
+| 底盤測試 | 左右轉、前後走 10 cm，用陀螺儀量轉向方向與延遲，見 [base.md](base.md) |
 
-設定：左右鏡像、使用動作庫舞步、顯示 Kebbi 的臉（會蓋住影片畫面）、播放速度、動作提早多少、相機旋轉。
+設定：左右鏡像、使用動作庫舞步、顯示 Kebbi 的臉（會蓋住影片畫面）、底盤移動（預設關閉）與範圍、播放速度、動作提早多少、相機旋轉。
 
 也可以從電腦啟動：
 
 ```bash
 adb shell am start -n com.taiwanet.kebbisolo/com.taiwanet.kebbi.solo.app.MainActivity --es mode dance --es file dance.mp4
-# mode：dance、music（都要 file）、live、show、bench、stop；test 由測試工具使用，見 testing.md
+# mode：dance、music（都要 file）、live、show、bench、basetest、stop；test 由測試工具使用，見 testing.md
 ```
 
 ## 第一次上機的順序
@@ -83,3 +84,4 @@ adb pull /sdcard/Android/data/com.taiwanet.kebbisolo/files/poses/
 | 影片聲音的實際延遲 | 由播放器回報，再用「動作提早」微調 |
 | 相機安裝角度 | 依系統回報，可手動轉 |
 | 分析一支影片實際多久、記憶體是否足夠 | 未知 |
+| 底盤的轉向正負號、反應延遲、加速度、App 被強制關閉時會不會停 | 估計值，先跑「底盤測試」，順序見 [base.md](base.md#上機順序) |

@@ -12,6 +12,7 @@
 | [docs/simulation.md](docs/simulation.md) | MuJoCo 驗證方法、結果與限制 |
 | [docs/on-robot.md](docs/on-robot.md) | 安裝、操作、第一次上機的檢查順序 |
 | [docs/testing.md](docs/testing.md) | 從電腦測試鏡頭分析與表情辨識；女媧 SDK 能做什麼、不能做什麼 |
+| [docs/base.md](docs/base.md) | 底盤移動：轉身與前後、安全限制、上機量測順序（預設關閉） |
 
 ## 資料夾
 
