@@ -1,15 +1,35 @@
 name: Build debug APK
 
+# 哪裡會發佈 APK：
+#   master                      → kebbi-latest（Kebbi「從網址安裝」用的固定網址）
+#   claude/build-apk-*、
+#   claude/project-thread-*     → kebbi-br-<分支名去掉 claude/>，每個分支各自一個 prerelease
+#   pull request 到 master      → 只編譯與測試，不發佈
+# 每個 release 都附 build-info.txt（commit、分支、CI 網址），用來確認 APK 是哪個 commit 編的。
+# 分支刪掉時，它的 release 和 tag 一起刪掉。
+
 on:
   push:
-    branches: [ "claude/build-apk-*", "claude/project-thread-*" ]
+    branches: [ "master", "claude/build-apk-*", "claude/project-thread-*" ]
+  pull_request:
+    branches: [ "master" ]
+  delete:
   workflow_dispatch:
 
 permissions:
-  contents: write   # 上傳 APK 到 kebbi-latest release
+  contents: write   # 上傳 APK 到 release
+
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
+    # 這兩種分支推送時已經會編一次，PR 就不重複編（PR 頁面會顯示推送那次的結果）
+    if: >-
+      github.event_name != 'delete' &&
+      !(github.event_name == 'pull_request' &&
+        (startsWith(github.head_ref, 'claude/build-apk-') || startsWith(github.head_ref, 'claude/project-thread-')))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,16 +55,56 @@ jobs:
           path: |
             app/build/outputs/apk/debug/*.apk
             solo/app/build/outputs/apk/debug/*.apk
-      # 固定網址給 Kebbi「從網址安裝」：每次編譯覆蓋同一個 release 的 kebbi.apk
-      # https://github.com/<owner>/<repo>/releases/download/kebbi-latest/kebbi.apk
-      - name: Publish to kebbi-latest release
+      # 固定網址：https://github.com/<owner>/<repo>/releases/download/<tag>/kebbi.apk（或 kebbi-solo.apk）
+      - name: Publish to release
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
         run: |
+          if [ "$BRANCH" = "master" ]; then
+            tag=kebbi-latest
+            title="Kebbi APK（master 最新編譯）"
+          else
+            tag="kebbi-br-$(printf '%s' "${BRANCH#claude/}" | tr -c 'A-Za-z0-9._-' '-')"
+            title="Kebbi APK（分支 $BRANCH）"
+          fi
           cp app/build/outputs/apk/debug/app-debug.apk kebbi.apk
           cp solo/app/build/outputs/apk/debug/solo-app-debug.apk kebbi-solo.apk
-          gh release view kebbi-latest >/dev/null 2>&1 || \
-            gh release create kebbi-latest --prerelease --title "Kebbi APK（最新編譯）" \
-              --notes "Kebbi 上用「從網址安裝」：https://github.com/${{ github.repository }}/releases/download/kebbi-latest/kebbi.apk" \
-              --target "${{ github.sha }}"
-          gh release upload kebbi-latest kebbi.apk kebbi-solo.apk --clobber
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          {
+            echo "commit=${{ github.sha }}"
+            echo "branch=$BRANCH"
+            echo "run=$run_url"
+            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > build-info.txt
+          notes="分支 \`$BRANCH\` 的最新編譯，commit ${{ github.sha }}（[CI]($run_url)）。
+          Kebbi 上用「從網址安裝」：https://github.com/${{ github.repository }}/releases/download/$tag/kebbi.apk"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --title "$title" --notes "$notes"
+          else
+            gh release create "$tag" --prerelease --title "$title" --notes "$notes" --target "${{ github.sha }}"
+          fi
+          gh release upload "$tag" kebbi.apk kebbi-solo.apk build-info.txt --clobber
+
+  cleanup:
+    # 分支刪掉時，刪掉它的 release 與 tag
+    if: github.event_name == 'delete' && github.event.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete branch release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.ref }}
+        run: |
+          case "$BRANCH" in
+            claude/build-apk-*|claude/project-thread-*) ;;
+            *) echo "不是會發佈 release 的分支，略過"; exit 0 ;;
+          esac
+          tag="kebbi-br-$(printf '%s' "${BRANCH#claude/}" | tr -c 'A-Za-z0-9._-' '-')"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release delete "$tag" --cleanup-tag --yes
+          else
+            echo "$tag 不存在"
+          fi
