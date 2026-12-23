@@ -1,3 +1,6 @@
 # 2026-09-24 以 Python 3.12 實測可用的版本
 mediapipe==1.0.1
 opencv-python==5.0.0
+
+# face_fit.py（重訓表情模型）才需要
+scikit-learn==1.10.0

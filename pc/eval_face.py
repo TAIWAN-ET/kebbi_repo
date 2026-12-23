@@ -13,7 +13,7 @@
     python make_dance.py <影片> --skip-extract        # 會順便編譯 Java
     java -cp build/classes com.example.myapplication.pc.FaceExpressionEval out/face_eval.csv
 
-印出混淆矩陣後，到 app/.../analysis/FaceExpressionAnalyzer.java 調門檻，再跑一次 FaceExpressionEval。
+印出混淆矩陣。判斷規則在 solo/core/.../FaceRules.java，要重訓用 face_bench.py + face_fit.py（docs/face/accuracy.md）。
 """
 
 from __future__ import annotations

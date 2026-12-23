@@ -7,12 +7,10 @@ import java.util.Map;
 /** 臉部表情：blendshape 分數 → 五種表情 → 不會閃爍的換臉事件。 */
 public final class FaceTrack {
 
-    public static final String[] NAMES = {"neutral", "happy", "surprised", "angry", "sad"};
-    /** 換臉指令提早送的時間：補臉部服務與動畫過場。【估計值，待實機錄影校正】 */
-    static final int LEAD_MS = 200;
-    /** 新表情要持續這麼久才換；換了之後至少維持 HOLD_MS。 */
-    static final int STABLE_MS = 500, HOLD_MS = 1200, LOST_MS = 3000;
-    private static final float MIN_SCORE = 0.3f;
+    /** 參數都在 {@link FaceRules}，電腦連線版也讀同一份。 */
+    public static final String[] NAMES = FaceRules.NAMES;
+    static final int LEAD_MS = FaceRules.LEAD_MS;
+    static final int STABLE_MS = FaceRules.STABLE_MS, HOLD_MS = FaceRules.HOLD_MS, LOST_MS = FaceRules.LOST_MS;
 
     /** 一次臉部取樣；scores 為 null 表示沒看到臉。順序同 {@link #NAMES}（neutral 固定 0）。 */
     public static final class Sample {
@@ -28,34 +26,14 @@ public final class FaceTrack {
     private FaceTrack() {
     }
 
-    /**
-     * MediaPipe blendshape → 表情分數。門檻沿用先前用 1163 張標註照片調出的值
-     * （整體準確率約 47%，拿不準時多半落在 neutral）。
-     */
+    /** MediaPipe blendshape → 表情分數，見 {@link FaceRules#scores}。 */
     public static float[] scores(Map<String, Float> b) {
-        float smile = avg(b, "mouthSmileLeft", "mouthSmileRight");
-        float frown = avg(b, "mouthFrownLeft", "mouthFrownRight");
-        float inner = get(b, "browInnerUp");
-        float up = (inner + avg(b, "browOuterUpLeft", "browOuterUpRight")) / 2f;
-        float down = avg(b, "browDownLeft", "browDownRight");
-        float jaw = get(b, "jawOpen"), stretch = avg(b, "mouthStretchLeft", "mouthStretchRight");
-        float happy = ramp(smile, 0.05f, 0.6f), raised = ramp(up, 0.02f, 0.2f), open = ramp(jaw, 0.05f, 0.2f);
-        float scowl = Math.max(ramp(down, 0.6f, 0.9f),
-                ramp(down, 0.05f, 0.25f) * (0.15f + 0.85f * ramp(jaw + stretch, 0.15f, 0.3f)));
-        float calm = 1f - happy;
-        return new float[]{0f, happy, raised * open * calm, scowl * calm * (1f - raised),
-                (0.85f * ramp(frown, 0.02f, 0.12f) + 0.15f * ramp(inner, 0.1f, 0.2f)) * calm * (1f - open)};
+        return FaceRules.scores(b);
     }
 
-    /** 分數最高且夠高的表情索引，否則 0（neutral）。 */
+    /** 分數最高且夠高的表情索引，否則 0（neutral），見 {@link FaceRules#best}。 */
     public static int best(float[] s) {
-        int best = 0;
-        for (int i = 1; i < s.length; i++) {
-            if (s[i] >= MIN_SCORE && s[i] > (best == 0 ? 0f : s[best])) {
-                best = i;
-            }
-        }
-        return best;
+        return FaceRules.best(s);
     }
 
     /** 逐次餵入取樣，決定何時換臉。互動模式直接用；舞蹈模式由 {@link #events} 包起來用。 */
@@ -102,18 +80,5 @@ public final class FaceTrack {
             }
         }
         return out;
-    }
-
-    private static float get(Map<String, Float> b, String k) {
-        Float v = b.get(k);
-        return v == null ? 0f : v;
-    }
-
-    private static float avg(Map<String, Float> b, String l, String r) {
-        return (get(b, l) + get(b, r)) / 2f;
-    }
-
-    private static float ramp(float v, float lo, float hi) {
-        return Math.max(0f, Math.min(1f, (v - lo) / (hi - lo)));
     }
 }

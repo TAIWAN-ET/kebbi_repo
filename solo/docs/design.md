@@ -51,6 +51,7 @@ flowchart TD
 
 ### 5. 表情（`FaceTrack`）
 用人體關鍵點把臉裁出來，再跑 MediaPipe 表情模型，分成平常、開心、驚訝、生氣、難過。
+blendshape → 表情是一個用公開資料集訓練的線性模型，參數都在 `FaceRules`（電腦連線版共用），準確率見 [docs/face/accuracy.md](../../docs/face/accuracy.md)。
 新表情持續 500 ms 才換，換了至少維持 1.2 秒，提前 200 ms 送出，3 秒看不到臉就回到平常。
 
 ### 6. 馬達排時（`TimelinePlanner`、`MotorSim`）

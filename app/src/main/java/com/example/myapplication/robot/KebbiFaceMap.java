@@ -1,12 +1,15 @@
 package com.example.myapplication.robot;
 
 import com.example.myapplication.model.FaceExpression;
+import com.taiwanet.kebbi.solo.FaceRules;
 
 import java.util.EnumMap;
 import java.util.Map;
 
 /**
  * 表情 → Kebbi 臉部動畫名稱，以及換臉的時間參數。
+ *
+ * <p>時間參數的數值只有一份，在 {@code com.taiwanet.kebbi.solo.FaceRules}，獨立版也讀同一份。
  *
  * <p>用途：{@link FaceScriptBuilder} 把辨識出的表情寫進腳本時，查這張表得到要播的臉。
  * 腳本裡存的是「臉的名稱」，機器人端只負責照名稱播放
@@ -30,16 +33,16 @@ public final class KebbiFaceMap {
      * 這裡只補機器人端的延遲：AIDL 呼叫臉部服務 + Unity 動畫從上一張臉過渡到新臉。
      * TODO 實機確認：用高速攝影或錄影逐格比對後調整。
      */
-    public static final long FACE_LEAD_MS = 200L;
+    public static final long FACE_LEAD_MS = FaceRules.LEAD_MS;
 
     /** 換臉後至少維持多久才能再換（毫秒）；臉部動畫本身要時間播，換太快只會看到一直閃。 */
-    public static final long MIN_HOLD_MS = 1200L;
+    public static final long MIN_HOLD_MS = FaceRules.HOLD_MS;
 
     /** 新表情要連續出現多久才算數（毫秒）；過濾眨眼、說話時的瞬間嘴形。 */
-    public static final long MIN_STABLE_MS = 600L;
+    public static final long MIN_STABLE_MS = FaceRules.STABLE_MS;
 
     /** 連續這麼久看不到臉（轉身、遮擋）就回到預設臉（毫秒）。 */
-    public static final long FACE_LOST_RESET_MS = 3000L;
+    public static final long FACE_LOST_RESET_MS = FaceRules.LOST_MS;
 
     private static final Map<FaceExpression, String> FACES = new EnumMap<>(FaceExpression.class);
 
