@@ -77,7 +77,7 @@ adb pull /sdcard/Android/data/com.taiwanet.kebbisolo/files/poses/
 
 | 項目 | 目前用的值 |
 |---|---|
-| 臉部動畫名稱是否正確、換臉要提早多少 | 沿用舊程式的名稱，用 `kebbi_test.py faces` 確認；200 ms |
+| 臉部動畫名稱是否正確、換臉要提早多少 | 沿用舊程式的名稱，用 `kebbi_test.py faces` 確認；提早量 200 ms 是猜的，用 `kebbi_test.py faces --webcam --repeat 3` 量「變到一半」的中位數後改 `FaceTrack.LEAD_MS` |
 | Kebbi 的臉顯示時，影片聲音與相機是否正常 | 用前景服務讓 App 退到背景時仍能工作，還沒確認 |
 | 女媧相機服務和自己開鏡頭能否並存 | 官方文件沒寫，用 `kebbi_test.py nuwa --together` 確認 |
 | 影片聲音的實際延遲 | 由播放器回報，再用「動作提早」微調 |

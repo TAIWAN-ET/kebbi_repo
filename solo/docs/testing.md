@@ -34,11 +34,30 @@ cd solo/testing
 python kebbi_test.py info                     # 模型、鏡頭、女媧服務版本
 python kebbi_test.py bench                    # 各步驟耗時
 python kebbi_test.py faces                    # 四個臉部動畫名稱是否存在，會存截圖
+python kebbi_test.py faces --webcam --repeat 3   # 同上，再用 webcam 拍螢幕量換臉延遲（見下面「量換臉延遲」）
 python kebbi_test.py camera --seconds 20      # 站到鏡頭前；Kebbi 螢幕會顯示骨架與表情分數
 python kebbi_test.py nuwa --together          # 女媧 Camera SDK，以及和自己開鏡頭會不會衝突
 ```
 
 `faces` 說動畫看不出來時，換別的名稱試：`--names 名稱1,名稱2`。確定後改 `solo/library/build_library.py` 的 `faces` 再重建動作庫。
+
+## 量換臉延遲
+
+舞蹈時換臉要提早送出（`FaceTrack.LEAD_MS`，目前 200 ms 是猜的），提早多少要看 Kebbi 從收到指令到臉真的變了要多久。
+Kebbi 的螢幕錄影（screenrecord）沒有記錄開機時間，對不上 App 的事件，所以改用電腦的 webcam 對著 Kebbi 的螢幕拍：
+
+```bash
+python kebbi_test.py faces --webcam --repeat 3                 # 預設第 0 台 webcam；Linux 也可以寫 /dev/video0
+python kebbi_test.py faces --webcam --repeat 3 --roi 120,40,400,260   # 只看 webcam 畫面中 Kebbi 螢幕的範圍
+```
+
+- webcam 要拍得到整個 Kebbi 螢幕，固定好不要動，旁邊也不要有人走動。有 `--roi`（640×480 畫面裡的 x,y,寬,高）最穩，範圍可以先用測試站的 `station.py cam` 拍一張來量。
+- 每一幀換成 Kebbi 的時間後，和 App 送出換臉（`face_start` 事件）的時間比。報告有每個動畫名稱 × API 的「開始變」與「變到一半」的中位數；`LEAD_MS` 建議用「變到一半」的中位數。
+- 判斷方式：以播放前 2 秒多的畫面當基準（包含眨眼的起伏），播放後畫面和基準差多少。明顯的變化持續 0.3 秒以上才算看得出來，眨眼不算。
+- 準確度約一幀（30 fps 約 33 ms）加上對時誤差（約 10 ms）。Linux 上幀的時間來自驅動程式；其他系統用取到幀的當下，會偏晚約一幀，報告會註明。量到的包含 Kebbi 螢幕本身的顯示延遲，也就是看的人真正看到的時間。
+- 播放中工具會截 Kebbi 螢幕判斷動畫有沒有播，截圖在送出換臉 0.6 秒之後才開始，應該不會拖慢換臉；若量到的延遲接近 600 ms，要另外確認。
+- webcam 畫面可能拍到人，所以預設不存；加 `--keep` 會存每次播放的「基準｜變化最大」對照圖。
+- `kebbi_slim.ps1` 會停掉 facepresenter 服務，精簡前、後各量一次。
 
 ## 量準確率
 
@@ -108,5 +127,6 @@ python kebbi_test.py suite suite.json
 | `testing/kebbi_test.py` | 指令與測試項目 |
 | `testing/devices.py` | adb 與電腦兩種執行環境 |
 | `testing/metrics.py`、`report.py` | 指標與報告 |
+| `testing/webcam.py` | webcam 拍 Kebbi 螢幕、換臉延遲的計算 |
 | `testing/fake_adb.py`、`test_kebbi_test.py` | 工具本身的測試：`python -m unittest discover solo/testing` |
 | `app/…/VisionTest.java`、`NuwaCameraTest.java`、`FaceAnimationTest.java` | APK 內的測試項目 |
