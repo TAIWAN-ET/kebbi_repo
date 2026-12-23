@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {"name": "環境", "case": "info"},
+    {"name": "各步驟耗時", "case": "bench"},
+    {"name": "表情照片", "case": "images", "input": "data/faces",
+      "limits": {"balancedAccuracy": [0.7, null], "faceFound": [0.95, null], "falseFace": [null, 0.05], "faceMsP95": [null, 120]}},
+    {"name": "跳舞影片", "case": "video", "input": "data/dance.mp4",
+      "limits": {"personFound": [0.9, null], "timePerVideoTime": [null, 1.0]}},
+    {"name": "對著螢幕", "case": "screen", "input": "data/faces", "dwell": 4,
+      "limits": {"balancedAccuracy": [0.6, null], "reactionMs": [null, 1500]}},
+    {"name": "真人微笑", "case": "camera", "seconds": 15, "expect": "happy",
+      "limits": {"fps": [10, null], "captureToPoseMsP95": [null, 200], "stableAccuracy": [0.8, null]}},
+    {"name": "臉部動畫名稱", "case": "faces", "limits": {"animationsVisible": [1, 1]}},
+    {"name": "女媧相機", "case": "nuwa", "seconds": 20, "together": true}
+  ]
+}

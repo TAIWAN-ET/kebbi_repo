@@ -21,3 +21,11 @@ local.properties
 /pc/build/
 /pc/out/
 __pycache__/
+/pc/models/
+
+# 獨立版
+/solo/app/build/
+/solo/core/build/
+/solo/app/src/main/assets/movenet_lightning_int8.tflite
+/solo/testing/out/
+/solo/testing/data/
