@@ -6,7 +6,8 @@
     python solo/sim/play_timeline.py dance_script.json ...                      # 舊流程的腳本也能播，用來比較
 
 和規劃時的模型是分開寫的：這裡多了慣量、重力、力矩上限（MuJoCo），碰撞用零件的 3D 網格（凸包）而不是膠囊。
-馬達延遲與轉速直接讀 pc/sim/motor_response.json 的實機量測值。
+馬達模型讀 solo/library/data/motor_model.json（fit_motors.py 由實測擬合）：延遲 → 等速 → 最後幾度指數趨近。
+演出檔的指令時間可以是負的（影片開始前就先送，抵銷起動延遲），模擬從最早的指令開始跑。
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "library"))
 from kebbi_model import ARM, REPO, Kebbi  # noqa: E402
 
-RESPONSE = json.loads((REPO / "pc/sim/motor_response.json").read_text(encoding="utf-8"))["motors"]
+RESPONSE = json.loads((REPO / "solo/library/data/motor_model.json").read_text(encoding="utf-8"))["motors"]
 MOVING_DELAY_S, MOVING_WINDOW_S = 0.035, 0.4
 LOG_DT = 1 / 50
 IDS = range(1, 11)
@@ -44,16 +45,16 @@ def load(path: Path) -> dict:
 
 
 def schedule(cmds) -> list[tuple[float, int, float, float]]:
-    """指令 → (生效時間, 馬達, 角度, 實際轉速)。"""
+    """指令 → (生效時間, 馬達, 角度, 實際轉速, 趨近時間常數秒)。"""
     last_sent, last_eff, out = {}, {}, []
     for t, m, deg, speed in sorted(cmds):
         r = RESPONSE[str(m)]
         moving = m in last_sent and t - last_sent[m] < MOVING_WINDOW_S
-        eff = max(t + (MOVING_DELAY_S if moving else r["delayMs"] / 1000), last_eff.get(m, 0))
-        table = np.array(r["speedTable"], float)
+        eff = max(t + (MOVING_DELAY_S if moving else r["delayMs"] / 1000), last_eff.get(m, -1e9))
+        table = np.array(r["speed"], float)
         actual = 0.0 if speed < r["stallBelow"] else (
             speed * table[0, 1] / table[0, 0] if speed < table[0, 0] else np.interp(speed, table[:, 0], table[:, 1]))
-        out.append((eff, m, deg, float(actual)))
+        out.append((eff, m, deg, float(actual), r["tauMs"] / 1000))
         last_sent[m], last_eff[m] = t, eff
     return sorted(out)
 
@@ -63,20 +64,26 @@ def simulate(show: dict, on_frame=None, fps: float = 0) -> dict:
     model, data = k.model, k.data
     k.set_pose(dict(zip(IDS, show["start"])))
     setpoint = np.array(show["start"], float)
-    goal, rate = setpoint.copy(), np.zeros(10)
+    goal, rate, tau = setpoint.copy(), np.zeros(10), np.full(10, 1e-3)
     sign = np.array([k.sign[m] for m in IDS])
     act = [k.act[m] for m in IDS]
     queue, qi = schedule(show["cmds"]), 0
     dt = model.opt.timestep
     log, worst, hits = [], (1.0, None, 0.0), {}
     next_log = next_frame = 0.0
-    for i in range(int((show["duration"] + 0.5) / dt)):
+    first = min([0.0] + [c[0] for c in show["cmds"]])
+    for i in range(int(first / dt) - 1, int((show["duration"] + 0.5) / dt)):
         t = i * dt
         while qi < len(queue) and queue[qi][0] <= t:
-            _, m, deg, speed = queue[qi]
+            _, m, deg, speed, tau[m - 1] = queue[qi]
             goal[m - 1], rate[m - 1] = deg, speed
             qi += 1
-        setpoint += np.clip(goal - setpoint, -rate * dt, rate * dt)
+        err = goal - setpoint
+        v = np.minimum(rate, np.abs(err) / np.maximum(tau, 1e-3))     # 最後幾度指數趨近
+        setpoint += np.clip(err, -v * dt, v * dt)
+        if t < 0:
+            mujoco.mj_step(model, data)
+            continue
         data.ctrl[act] = np.radians(setpoint) * sign
         if t >= next_log:
             next_log += LOG_DT

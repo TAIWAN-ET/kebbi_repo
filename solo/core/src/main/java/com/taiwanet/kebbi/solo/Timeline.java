@@ -10,9 +10,14 @@ import java.util.List;
 /**
  * 排好時間的演出：什麼時候送哪顆馬達、什麼時候換臉。播放器只照表送，不再做任何計算。
  *
- * <p>時間軸是「實際播放時間」（影片以 {@link #rate} 倍速播放時已經換算過）。
+ * <p>時間軸是「實際播放時間」（影片以 {@link #rate} 倍速播放時已經換算過）。指令時間可以是負的：
+ * 馬達從靜止起動要約 100 ms 才開始動，所以影片第一個動作的指令要在影片開始前送出，播放器會先計時
+ * {@link #firstMs()} 的絕對值再開始播影片。
  */
 public final class Timeline {
+
+    /** 指令最多可以比影片開頭早送多久。 */
+    public static final int LEAD_MS = 250;
 
     public static final class Cmd {
         public final int tMs, motor;
@@ -66,6 +71,11 @@ public final class Timeline {
         this.cmds = cmds;
         this.faces = faces;
         this.actions = actions;
+    }
+
+    /** 第一個指令的時間；沒有早於 0 的指令就是 0。 */
+    public int firstMs() {
+        return cmds.isEmpty() ? 0 : Math.min(0, cmds.get(0).tMs);
     }
 
     public String toJson() throws JSONException {

@@ -15,10 +15,34 @@ final class TimelinePlayer {
         double nowMs();
     }
 
-    /** 從呼叫的當下開始計時。 */
-    static Clock systemClock() {
+    /** 從呼叫的當下開始計時，起點是 startMs（負值 = 先倒數）。 */
+    static Clock systemClock(double startMs) {
         long start = System.nanoTime();
-        return () -> (System.nanoTime() - start) / 1e6;
+        return () -> startMs + (System.nanoTime() - start) / 1e6;
+    }
+
+    /**
+     * 先倒數 leadMs（時間軸 −leadMs → 0，這段送的是影片開始前的指令），到 0 才呼叫 begin（開始播影片），
+     * 之後改用 main。
+     */
+    static Clock startAfter(double leadMs, Runnable begin, Clock main) {
+        return new Clock() {
+            private final long start = System.nanoTime();
+            private boolean begun;
+
+            @Override
+            public double nowMs() {
+                if (!begun) {
+                    double t = (System.nanoTime() - start) / 1e6 - leadMs;
+                    if (t < 0) {
+                        return t;
+                    }
+                    begun = true;
+                    begin.run();
+                }
+                return main.nowMs();
+            }
+        };
     }
 
     /**
@@ -73,22 +97,41 @@ final class TimelinePlayer {
     private final KebbiDriver driver;
     /** 指令比預定晚多少、一次 ctlMotor 花多久。 */
     final Samples lateMs = new Samples(), callMs = new Samples();
+    /** 一次 ctlMotor 大約花多久（ms，邊播邊更新）。 */
+    private double callEstimate;
 
     TimelinePlayer(KebbiDriver driver) {
         this.driver = driver;
     }
 
-    /** @param advanceMs 整體提早多少送出（正值 = 機器人更早動） @return false = 被取消（馬達已停住） */
+    /**
+     * 同一時刻的多個指令只能一個一個送，排後面的會晚到；所以整批提早「ctlMotor 耗時 ×（數量 − 1）÷ 2」
+     * 開始送，讓這批平均準時。
+     *
+     * @param advanceMs 整體提早多少送出（正值 = 機器人更早動） @return false = 被取消（馬達已停住）
+     */
     boolean run(Timeline t, Clock clock, int advanceMs, AtomicBoolean cancel) throws InterruptedException {
+        int[] batch = new int[t.cmds.size()];
+        for (int i = 0, j; i < batch.length; i = j) {
+            for (j = i; j < batch.length && t.cmds.get(j).tMs == t.cmds.get(i).tMs; j++) {
+                batch[i]++;
+            }
+        }
         int c = 0, f = 0;
         while (!cancel.get()) {
             double now = clock.nowMs() + advanceMs;
-            while (c < t.cmds.size() && t.cmds.get(c).tMs <= now) {
-                Timeline.Cmd x = t.cmds.get(c++);
-                lateMs.add(now - x.tMs);
-                long t0 = System.nanoTime();
-                driver.motor(x.motor, x.deg, x.speed);
-                callMs.since(t0);
+            while (c < t.cmds.size() && due(t, batch, c) <= now) {
+                int end = c + Math.max(1, batch[c]);
+                for (; c < end; c++) {
+                    Timeline.Cmd x = t.cmds.get(c);
+                    long t0 = System.nanoTime();
+                    lateMs.add(clock.nowMs() + advanceMs - x.tMs);
+                    driver.motor(x.motor, x.deg, x.speed);
+                    double ms = (System.nanoTime() - t0) / 1e6;
+                    callMs.add(ms);
+                    callEstimate += (ms - callEstimate) * 0.1;
+                }
+                now = clock.nowMs() + advanceMs;
             }
             while (f < t.faces.size() && t.faces.get(f).tMs <= now) {
                 driver.face(t.faces.get(f++).expression);
@@ -98,7 +141,7 @@ final class TimelinePlayer {
             }
             double next = t.durationMs + advanceMs;
             if (c < t.cmds.size()) {
-                next = Math.min(next, t.cmds.get(c).tMs);
+                next = Math.min(next, due(t, batch, c));
             }
             if (f < t.faces.size()) {
                 next = Math.min(next, t.faces.get(f).tMs);
@@ -107,5 +150,10 @@ final class TimelinePlayer {
         }
         driver.hold();
         return false;
+    }
+
+    /** 第 c 個指令（一批的第一個）要在什麼時候開始送。 */
+    private double due(Timeline t, int[] batch, int c) {
+        return t.cmds.get(c).tMs - callEstimate * Math.max(0, batch[c] - 1) / 2.0;
     }
 }

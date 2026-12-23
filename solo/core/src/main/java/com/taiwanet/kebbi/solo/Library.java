@@ -165,7 +165,7 @@ public final class Library {
             }
             specs[m.getInt("id")] = new Motors.Spec(m.getString("name"), (float) m.getDouble("min"),
                     (float) m.getDouble("max"), (float) m.getDouble("minCmd"), (float) m.getDouble("maxCmd"),
-                    m.getInt("delayMs"), m.getInt("movingDelayMs"), table);
+                    m.getInt("delayMs"), m.getInt("movingDelayMs"), m.optInt("tauMs", 0), table);
         }
         for (int m = 1; m <= Motors.COUNT; m++) {
             if (specs[m] == null) {

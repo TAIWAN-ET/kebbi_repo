@@ -1,9 +1,10 @@
 package com.taiwanet.kebbi.solo;
 
 /**
- * 即時關鍵點濾波：One Euro filter（慢動作時多平滑、快動作時少延遲），並擋掉單幀跳點。
+ * 即時關鍵點濾波：擋掉單幀跳點；smooth 時再加 One Euro filter（慢動作時多平滑、快動作時少延遲）。
  *
- * <p>Casiez et al., "1€ Filter", CHI 2012。
+ * <p>互動模式預設不平滑關鍵點，平滑只在 {@link LivePlanner} 的關節角度做一層，少一層延遲。
+ * Casiez et al., "1€ Filter", CHI 2012。
  */
 final class LiveFilter {
 
@@ -14,7 +15,12 @@ final class LiveFilter {
     private final float[] x = new float[PoseFrame.COUNT], y = new float[PoseFrame.COUNT];
     private final float[] vx = new float[PoseFrame.COUNT], vy = new float[PoseFrame.COUNT];
     private final boolean[] has = new boolean[PoseFrame.COUNT], suspect = new boolean[PoseFrame.COUNT];
+    private final boolean smooth;
     private long last = -1;
+
+    LiveFilter(boolean smooth) {
+        this.smooth = smooth;
+    }
 
     PoseFrame apply(PoseFrame in) {
         PoseFrame out = in.copy();
@@ -45,6 +51,11 @@ final class LiveFilter {
                     reset(k, in);
                     continue;
                 }
+            }
+            if (!smooth) {
+                x[k] = in.x[k];
+                y[k] = in.y[k];
+                continue;
             }
             float ad = alpha(D_CUTOFF, dt);
             vx[k] += ad * ((in.x[k] - x[k]) / dt - vx[k]);

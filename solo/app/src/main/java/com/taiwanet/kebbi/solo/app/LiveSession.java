@@ -16,7 +16,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** 互動模式：相機 → 姿態 → 馬達，永遠只處理最新一幀。 */
+/** 互動模式：相機 → 姿態 → 決策，永遠只處理最新一幀；ctlMotor 在 {@link MotorSender} 的執行緒送。 */
 final class LiveSession {
 
     private static final int FACE_EVERY = 5;
@@ -39,6 +39,7 @@ final class LiveSession {
         FaceTrack.Switcher switcher = new FaceTrack.Switcher();
         LivePlanner planner = new LivePlanner(lib);
         Samples pose = new Samples(), age = new Samples(), decide = new Samples(), total = new Samples();
+        Samples call = new Samples(), queued = new Samples();
         long start = System.nanoTime(), lastStatus = 0;
         int frames = 0, seen = 0, commands = 0;
         try (FaceWorker faces = new FaceWorker(context, (face, taken, ms) -> {
@@ -47,7 +48,8 @@ final class LiveSession {
                      driver.face(f);
                  }
              });
-             CameraSource camera = new CameraSource(context, displayDeg, extraDeg)) {
+             CameraSource camera = new CameraSource(context, displayDeg, extraDeg);
+             MotorSender sender = new MotorSender(driver, call, queued)) {
             while (!cancel.get()) {
                 PoseFrame p;
                 double ageMs;
@@ -68,9 +70,7 @@ final class LiveSession {
                 long t1 = System.nanoTime();
                 List<Timeline.Cmd> cmds = planner.next(p, now);
                 decide.since(t1);
-                for (Timeline.Cmd c : cmds) {
-                    driver.motor(c.motor, c.deg, c.speed);
-                }
+                sender.send(cmds);
                 double done = (System.nanoTime() - start) / 1e6 - p.tMs;
                 age.add(ageMs);
                 total.add(done);
@@ -90,6 +90,6 @@ final class LiveSession {
         return new JSONObject().put("engine", engine.name()).put("frames", frames).put("seen", seen)
                 .put("fps", Math.round(frames / seconds * 10) / 10.0).put("commands", commands)
                 .put("cameraAgeMs", age.json()).put("poseMs", pose.json()).put("decideMs", decide.json())
-                .put("captureToCommandMs", total.json());
+                .put("captureToCommandMs", total.json()).put("ctlMotorMs", call.json()).put("sendWaitMs", queued.json());
     }
 }

@@ -10,7 +10,8 @@ import java.util.List;
  *
  * <ol>
  *   <li>把軌跡化簡成幾個轉折點（誤差 3° 內），一段折線 = 一個指令，指令越少越不塞 SDK。</li>
- *   <li>初值：送出時間 = 這段開始 − 起動延遲，速度由實測轉速表反查。</li>
+ *   <li>初值：送出時間 = 這段開始 − 起動延遲，速度由實測轉速表反查。開頭的動作可以在 0 之前送
+ *       （最多 {@link Timeline#LEAD_MS}），不然影片一開始的動作一定晚一個起動延遲。</li>
  *   <li>逐指令微調送出時間、幅度、速度：用 {@link MotorSim} 試播，選和目標誤差最小的。
  *       馬達來不及時，會自動變成「早點出發」或「幅度小一點」，而不是越拖越晚。</li>
  * </ol>
@@ -94,7 +95,7 @@ public final class TimelinePlanner {
             // 來不及就把這段動作置中：提早出發一半、晚到一半
             float begin = a * STEP_MS - Math.max(0f, need - seconds) * 500f;
             boolean moving = begin - spec.movingDelayMs - lastSent < Motors.MOVING_WINDOW_MS;
-            int send = Math.max(Math.max(0, lastSent + MIN_GAP_MS), Math.round(begin - spec.delay(moving)));
+            int send = Math.max(Math.max(-Timeline.LEAD_MS, lastSent + MIN_GAP_MS), Math.round(begin - spec.delay(moving)));
             out.add(new Timeline.Cmd(send, motor, target, spec.command(Math.abs(target - pos) / Math.max(seconds, need))));
             pos = target;
             lastSent = send;
@@ -104,9 +105,10 @@ public final class TimelinePlanner {
 
     private static void improve(int motor, Motors.Spec spec, float[] ref, List<Timeline.Cmd> cmds) {
         MotorSim.State state = new MotorSim.State(ref[0]);
+        state.tMs = -Timeline.LEAD_MS;
         for (int i = 0; i < cmds.size(); i++) {
             Timeline.Cmd base = cmds.get(i);
-            int earliest = i == 0 ? 0 : cmds.get(i - 1).tMs + MIN_GAP_MS;
+            int earliest = i == 0 ? -Timeline.LEAD_MS : cmds.get(i - 1).tMs + MIN_GAP_MS;
             int latest = i + 1 < cmds.size() ? cmds.get(i + 1).tMs - MIN_GAP_MS : Integer.MAX_VALUE;
             Timeline.Cmd best = base;
             float bestCost = cost(spec, ref, state, cmds, i, base);
@@ -130,15 +132,8 @@ public final class TimelinePlanner {
                 }
             }
             cmds.set(i, best);
-            apply(spec, state, best);
+            state.command(spec, best);
         }
-    }
-
-    private static void apply(Motors.Spec spec, MotorSim.State s, Timeline.Cmd c) {
-        s.advance(MotorSim.effective(spec, s, c));
-        s.goal = c.deg;
-        s.speed = spec.actual(c.speed);
-        s.lastSentMs = c.tMs;
     }
 
     /** 換成 candidate 後，從現在到「下兩個指令」生效為止的平方誤差總和。 */
@@ -147,7 +142,7 @@ public final class TimelinePlanner {
         MotorSim.State s = from.copy();
         int end = i + 3 < cmds.size() ? cmds.get(i + 3).tMs : cmds.get(cmds.size() - 1).tMs + 1500;
         end = Math.min(end, (ref.length - 1) * STEP_MS);
-        int g = (int) Math.ceil(s.tMs / STEP_MS);
+        int g = Math.max(0, (int) Math.ceil(s.tMs / STEP_MS));
         float sum = 0f;
         for (int k = i; k <= Math.min(i + 2, cmds.size() - 1); k++) {
             Timeline.Cmd c = k == i ? candidate : cmds.get(k);
@@ -156,7 +151,7 @@ public final class TimelinePlanner {
                 s.advance(g * STEP_MS);
                 sum += (s.pos - ref[g]) * (s.pos - ref[g]);
             }
-            apply(spec, s, c);
+            s.command(spec, c);
         }
         for (; g * STEP_MS <= end; g++) {
             s.advance(g * STEP_MS);

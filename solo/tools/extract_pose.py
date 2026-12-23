@@ -3,6 +3,7 @@
 用途：不接機器人就能把任何影片放進 MuJoCo 重播。
   python solo/tools/extract_pose.py 影片.mp4 out.json --face face_landmarker.task
   python solo/tools/extract_pose.py 影片.mp4 out.json --movenet movenet_lightning_int8.tflite
+  python solo/tools/extract_pose.py 影片.mp4 out.json --step 33     # 互動模式模擬用：每 33 ms 一幀（約 30 fps）
 
 沒給 --movenet 時用 repo 內的 BlazePose Lite，和 APK 沒放 MoveNet 模型時一樣。
 需要：pip install opencv-python-headless numpy mediapipe（用 MoveNet 再加 ai-edge-litert）
@@ -17,7 +18,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[2]
 POSE_TASK = REPO / "app/src/main/assets/pose_landmarker_lite.task"
 FACE_TASK = REPO / "solo/app/src/main/assets/face_landmarker.task"
-STEP_MS = 100           # 同 VideoAnalyzer.STEP_MS
+STEP_MS = 100           # 同 VideoAnalyzer.STEP_MS；互動模式模擬用 --step 33（鏡頭約 30 fps）
 FACE_EVERY = 3          # 同 VideoAnalyzer.FACE_EVERY
 BLAZE_SIZE = 320        # 同 BlazePoseEngine.SIZE
 FACE_SIZE = 256         # 同 FaceEngine.SIZE
@@ -158,7 +159,7 @@ def points(k):
     return [[round(float(x), 1), round(float(y), 1), round(float(s), 3)] for x, y, s in k]
 
 
-def analyze(video, pose, face):
+def analyze(video, pose, face, step_ms=STEP_MS):
     """整支影片，回傳 PoseFile 格式。face 可以是 None。"""
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
@@ -172,14 +173,14 @@ def analyze(video, pose, face):
         t, i = i * 1000 / fps, i + 1
         if t + 1 < due:
             continue
-        due += STEP_MS
+        due += step_ms
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         h, w = rgb.shape[:2]
         k = pose.detect(rgb, t)
         if face and len(frames) % FACE_EVERY == 0:
             faces.append({"t": round(t), "b": face.detect(rgb, k)})
         frames.append({"t": round(t), "k": points(k)})
-    return {"source": pose.name, "width": w, "height": h, "fps": 1000 / STEP_MS, "frames": frames, "faces": faces}
+    return {"source": pose.name, "width": w, "height": h, "fps": round(1000 / step_ms, 1), "frames": frames, "faces": faces}
 
 
 def main():
@@ -188,10 +189,11 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--movenet")
     ap.add_argument("--face", help="face_landmarker.task；不給就不辨識表情")
+    ap.add_argument("--step", type=float, default=STEP_MS, help="取樣間隔 ms；影片幀率較低時每幀都取")
     a = ap.parse_args()
     pose = MoveNet(a.movenet) if a.movenet else BlazePose(POSE_TASK)
     face = Face(a.face) if a.face else None
-    out = analyze(a.video, pose, face)
+    out = analyze(a.video, pose, face, a.step)
     Path(a.out).write_text(json.dumps(out))
     frames, faces = out["frames"], out["faces"]
     seen = sum(max(k[2] for k in f["k"]) > 0.3 for f in frames)
